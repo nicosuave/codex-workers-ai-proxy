@@ -68,9 +68,23 @@ export interface ChatToolCall {
   };
 }
 
+export interface ChatContentTextPart {
+  type: "text";
+  text: string;
+}
+
+export interface ChatContentImagePart {
+  type: "image_url";
+  image_url: {
+    url: string;
+  };
+}
+
+export type ChatContentPart = ChatContentImagePart | ChatContentTextPart;
+
 export interface SystemOrUserMessage {
   role: "system" | "user";
-  content: string;
+  content: ChatContentPart[] | string;
 }
 
 export interface AssistantMessage {

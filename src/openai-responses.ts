@@ -6,6 +6,7 @@ import type {
   ChatCompletionResponse,
   ChatCompletionTool,
   ChatCompletionUsage,
+  ChatContentPart,
   ChatMessage,
   CloudflareModelRecord,
   FunctionCallOutputInput,
@@ -56,51 +57,84 @@ function splitText(value: string, chunkSize = 120): string[] {
 }
 
 function flattenContent(content: unknown): string {
+  const parts = buildContentParts(content);
+  return parts
+    .filter((part): part is Extract<ChatContentPart, { type: "text" }> => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+}
+
+function buildContentParts(content: unknown): ChatContentPart[] {
   if (content == null) {
-    return "";
+    return [];
   }
 
   if (typeof content === "string") {
-    return content;
+    return content ? [{ type: "text", text: content }] : [];
   }
 
   if (!Array.isArray(content)) {
-    return JSON.stringify(content);
+    return [{ type: "text", text: JSON.stringify(content) }];
   }
 
-  return content
-    .map((part) => {
-      if (typeof part === "string") {
-        return part;
-      }
+  const parts: ChatContentPart[] = [];
 
-      if (!isRecord(part)) {
-        return "";
+  for (const part of content) {
+    if (typeof part === "string") {
+      if (part) {
+        parts.push({ type: "text", text: part });
       }
+      continue;
+    }
 
-      if (typeof part.text === "string") {
-        return part.text;
-      }
+    if (!isRecord(part)) {
+      continue;
+    }
 
-      if (typeof part.input_text === "string") {
-        return part.input_text;
-      }
+    if (typeof part.text === "string" && part.text) {
+      parts.push({ type: "text", text: part.text });
+      continue;
+    }
 
-      if ("content" in part) {
-        return flattenContent(part.content);
-      }
+    if (typeof part.input_text === "string" && part.input_text) {
+      parts.push({ type: "text", text: part.input_text });
+      continue;
+    }
 
-      if (
-        isRecord(part.image_url) &&
-        typeof part.image_url.url === "string"
-      ) {
-        return `[image:${part.image_url.url}]`;
-      }
+    // Responses API input_image: { type: "input_image", image_url: "data:..." }
+    if (part.type === "input_image" && typeof part.image_url === "string") {
+      parts.push({ type: "image_url", image_url: { url: part.image_url } });
+      continue;
+    }
 
-      return "";
-    })
-    .filter(Boolean)
-    .join("\n");
+    // OpenAI-style image_url: { type: "image_url", image_url: { url: "..." } }
+    if (
+      isRecord(part.image_url) &&
+      typeof part.image_url.url === "string"
+    ) {
+      parts.push({ type: "image_url", image_url: { url: part.image_url.url } });
+      continue;
+    }
+
+    if ("content" in part) {
+      parts.push(...buildContentParts(part.content));
+      continue;
+    }
+  }
+
+  return parts;
+}
+
+function buildUserContent(content: unknown): ChatContentPart[] | string {
+  const parts = buildContentParts(content);
+  const hasImage = parts.some((part) => part.type === "image_url");
+  if (!hasImage) {
+    return parts
+      .filter((part): part is Extract<ChatContentPart, { type: "text" }> => part.type === "text")
+      .map((part) => part.text)
+      .join("\n");
+  }
+  return parts;
 }
 
 function normalizeToolOutput(output: unknown): string {
@@ -224,10 +258,12 @@ function appendInputItem(messages: ChatMessage[], item: ResponseInput | null | u
   }
 
   if (isMessageInput(singleItem)) {
-    messages.push({
-      role: singleItem.role ?? "user",
-      content: flattenContent(singleItem.content),
-    });
+    const role = singleItem.role ?? "user";
+    if (role === "user") {
+      messages.push({ role: "user", content: buildUserContent(singleItem.content) });
+    } else {
+      messages.push({ role, content: flattenContent(singleItem.content) });
+    }
     return;
   }
 
@@ -241,10 +277,11 @@ function appendInputItem(messages: ChatMessage[], item: ResponseInput | null | u
             ? singleItem.text
             : "";
 
-    messages.push({
-      role: singleItem.role,
-      content: flattenContent(rawContent),
-    });
+    if (singleItem.role === "user") {
+      messages.push({ role: "user", content: buildUserContent(rawContent) });
+    } else {
+      messages.push({ role: singleItem.role, content: flattenContent(rawContent) });
+    }
     return;
   }
 
