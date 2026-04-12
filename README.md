@@ -183,12 +183,14 @@ codex \
 
 Cloudflare Workers AI text generation models ranked by LiveCodeBench performance (as of April 2026):
 
-| Model                  | [LiveCodeBench](https://livecodebench.github.io/) | [AA Index](https://artificialanalysis.ai/leaderboards/models) | Context | Comparable Claude | Comparable GPT |
-| ---------------------- | :-----------------------------------------------: | :-----------------------------------------------------------: | :-----: | ----------------- | -------------- |
-| `kimi-k2.5`            |                       ~85%                        |                              47                               |  256k   | Claude Sonnet 4.5 | GPT-4.1        |
-| `gemma-4-26b-a4b-it`   |                       ~77%                        |                              ~33                              |  256k   | Claude Sonnet 4   | GPT-4.1        |
-| `gpt-oss-120b`         |                       ~70%                        |                              ~37                              |  131k   | Claude Sonnet 4   | GPT-4.1    |
-| `glm-4.7-flash`        |                       ~65%                        |                              30                               |  200k   | Claude 3.7 Sonnet | GPT-4o         |
+Cloudflare Workers AI text generation models ranked by LiveCodeBench performance (as of April 2026):
+
+| Model                | [LiveCodeBench](https://livecodebench.github.io/) | [AA Index](https://artificialanalysis.ai/leaderboards/models) | Context | Comparable Claude | Comparable GPT | Cost (Sonnet 4.5=100%) |
+| -------------------- | :-----------------------------------------------: | :-----------------------------------------------------------: | :-----: | ----------------- | -------------- | :--------------------: |
+| `kimi-k2.5`          |                       ~85%                        |                              47                               |  256k   | Claude Sonnet 4.5 | GPT-5.2        |        **20%**         |
+| `gemma-4-26b-a4b-it` |                       ~77%                        |                              ~33                              |  256k   | Claude Sonnet 4   | GPT-5 mini     |        **2.5%**        |
+| `gpt-oss-120b`       |                       ~70%                        |                              ~37                              |  131k   | Claude Sonnet 3.7 | o4-mini        |        **7.5%**        |
+| `glm-4.7-flash`      |                       ~65%                        |                              30                               |  200k   | Claude 3.5 Sonnet | GPT-4.1        |        **2.5%**        |
 
 ## Running as a Daemon
 
