@@ -83,7 +83,7 @@ function toInputModalities(
 function toReasoningLevels(
   _properties: ReadonlyMap<string, JsonValue>,
 ): CodexModelInfo["supported_reasoning_levels"] {
-  return [];
+  return [{ effort: "none", description: "Default" }];
 }
 
 function createCatalogModel(

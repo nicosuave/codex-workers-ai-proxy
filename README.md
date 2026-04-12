@@ -1,31 +1,65 @@
 # codex-workers-ai-proxy
 
-Local TypeScript proxy that lets `Codex CLI` talk to Cloudflare Workers AI models through an OpenAI-compatible `Responses API` surface.
+Local TypeScript proxy that lets [Codex CLI](https://github.com/openai/codex) talk to **Cloudflare Workers AI** models through an OpenAI-compatible Responses API surface.
 
-## Runtime
+## Table of Contents
 
-- Source is written in strict TypeScript.
-- No transpilation step is required.
-- `Node.js` runs the `.ts` entrypoints directly.
-- `Bun` runs the same `.ts` entrypoints directly.
+- [Quick Start](#quick-start)
+- [Prerequisites](#prerequisites)
+- [Installation](#installation)
+- [Usage with Codex](#usage-with-codex)
+  - [Shell wrapper (Recommended)](#1-shell-wrapper-recommended)
+  - [config.toml profile](#2-configtoml-profile)
+  - [Inline override](#3-inline-override)
+- [Recommended Models](#recommended-models)
+- [Running as a Daemon](#running-as-a-daemon)
+- [API Endpoints](#api-endpoints)
+- [Prompt Caching](#prompt-caching)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+- [Limitations](#limitations)
 
-## What it supports
+## Quick Start
 
-- `POST /v1/responses`
-- `GET /v1/responses/:id`
-- `POST /v1/chat/completions`
-- `GET /v1/models`
-- `GET /codex/model-catalog.json`
-- `GET /health`
+```bash
+git clone https://github.com/pitzcarraldo/codex-workers-ai-proxy.git
+cd codex-workers-ai-proxy
+cp .env.example .env
+# Edit .env with your Cloudflare credentials:
+#   CLOUDFLARE_ACCOUNT_ID=<your-account-id>
+#   CLOUDFLARE_API_TOKEN=<your-api-token>
+npm start
+```
 
-## Limitations
+Then, in another terminal:
 
-- This project only exposes Workers AI text generation models.
-- `web_search` tools are only translated when `external_web_access=true`.
-- The SSE stream is synthesized for compatibility.
-- Occasionally pauses during tool calling or thinking; type `go` or `continue` to resume.
+```bash
+curl -fsS http://127.0.0.1:4319/codex/model-catalog.json -o /tmp/codex-model-catalog.json
 
-## Setup
+codex \
+  -m @cf/moonshotai/kimi-k2.5 \
+  -c 'model_provider="cloudflare_proxy"' \
+  -c 'model_catalog_json="/tmp/codex-model-catalog.json"' \
+  -c 'model_providers.cloudflare_proxy.name="Cloudflare Proxy"' \
+  -c 'model_providers.cloudflare_proxy.base_url="http://127.0.0.1:4319/v1"' \
+  -c 'model_providers.cloudflare_proxy.wire_api="responses"' \
+  -c 'model_providers.cloudflare_proxy.supports_websockets=false'
+```
+
+That's it. For a more ergonomic setup, see [Usage with Codex](#usage-with-codex).
+
+## Prerequisites
+
+- **Node.js** (runs `.ts` entrypoints directly, no transpilation needed) or **Bun**
+- **Cloudflare account** with Workers AI enabled
+
+### Getting Cloudflare Credentials
+
+1. Go to [Cloudflare Dashboard](https://dash.cloudflare.com)
+2. **Account ID** -- found in the zone dashboard sidebar
+3. **API Token** -- create one with `Workers AI:Edit, Workers AI:Read` permissions
+
+## Installation
 
 ```bash
 git clone https://github.com/pitzcarraldo/codex-workers-ai-proxy.git
@@ -33,40 +67,27 @@ cd codex-workers-ai-proxy
 cp .env.example .env
 ```
 
-The proxy reads Cloudflare credentials from environment or `.env`:
+Edit `.env` with your credentials:
 
-- `CLOUDFLARE_ACCOUNT_ID`
-- `CLOUDFLARE_API_TOKEN`
-
-Get credentials from [Cloudflare Dashboard](https://dash.cloudflare.com):
-
-- Account ID: Zone dashboard sidebar
-- API Token: Create with `Workers AI:Edit, Workers AI:Read` permission
+```env
+CLOUDFLARE_ACCOUNT_ID=<your-account-id>
+CLOUDFLARE_API_TOKEN=<your-api-token>
+```
 
 Start the server:
 
 ```bash
-npm start
-
-# Or with Bun
-npm run start:bun
+npm start          # Node.js
+npm run start:bun  # Bun
 ```
 
 Default address: `http://127.0.0.1:4319`
 
-## Running as a Daemon
+## Usage with Codex
 
-### Option 1: Manual background start
+### 1. Shell wrapper (Recommended)
 
-```bash
-cd /path/to/codex-workers-ai-proxy
-nohup npm start >> ~/.codex-workers-ai-proxy.log 2>&1 &
-echo $! > ~/.codex-workers-ai-proxy.pid
-```
-
-### Option 2: Shell wrapper function
-
-Add to `~/.bashrc` or `~/.zshrc`:
+Add both functions to `~/.bashrc` or `~/.zshrc`:
 
 ```bash
 codexcf_start() {
@@ -88,135 +109,7 @@ codexcf_start() {
 
   echo "Proxy started. Log: $proxy_log"
 }
-```
 
-Usage:
-
-```bash
-source ~/.zshrc
-codexcf_start /path/to/codex-workers-ai-proxy
-```
-
-## Checking Logs
-
-### Default locations
-
-- `$HOME/.codex-workers-ai-proxy.log`
-
-### View logs
-
-```bash
-# Recent lines
-tail -n 100 ~/.codex-workers-ai-proxy.log
-
-# Real-time
-tail -f ~/.codex-workers-ai-proxy.log
-
-# Search errors
-grep "ERROR" ~/.codex-workers-ai-proxy.log
-grep -i "unauthorized\|401" ~/.codex-workers-ai-proxy.log
-```
-
-### Add timestamps
-
-```bash
-# Using ts (moreutils)
-npm start 2>&1 | ts '[%Y-%m-%d %H:%M:%S]' >> ~/.codex-workers-ai-proxy.log
-
-# Using awk
-npm start 2>&1 | awk '{print "[" strftime("%Y-%m-%d %H:%M:%S") "]", $0}' >> ~/.codex-workers-ai-proxy.log
-```
-
-## Debug & Troubleshooting
-
-### Check if proxy is running
-
-```bash
-# Linux
-ss -tlnp | grep 4319
-
-# macOS
-lsof -nP -iTCP:4319 -sTCP:LISTEN
-
-# Quick health check
-curl -s http://127.0.0.1:4319/health && echo "OK" || echo "Not responding"
-```
-
-### Stop the daemon
-
-```bash
-# Using PID file
-kill "$(cat ~/.codex-workers-ai-proxy.pid)" 2>/dev/null && rm ~/.codex-workers-ai-proxy.pid
-
-# Kill by port
-kill "$(lsof -t -i:4319)" 2>/dev/null
-```
-
-### Debug mode (foreground)
-
-```bash
-# See all output
-npm start
-
-# With debugger
-node --inspect src/index.ts
-```
-
-Attach debugger:
-
-- Chrome DevTools: `chrome://inspect`
-- VS Code: Use "Attach to Process" configuration
-
-### Common issues
-
-| Symptom             | Solution                                                  |
-| ------------------- | --------------------------------------------------------- |
-| `EADDRINUSE`        | Port 4319 in use. `lsof -i:4319` to check                 |
-| `401 Unauthorized`  | Verify `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
-| `403 Forbidden`     | Token needs `Workers AI:Read` permission                  |
-| Empty model catalog | Enable Workers AI in Cloudflare Dashboard                 |
-| Connection refused  | Start proxy: `npm start`                                  |
-
-### Testing manually
-
-```bash
-BASE_URL="http://127.0.0.1:4319"
-
-# Health
-curl -s $BASE_URL/health
-
-# List models
-curl -s $BASE_URL/v1/models | jq '.data[].id'
-
-# Chat completion
-curl -X POST $BASE_URL/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "@cf/moonshotai/kimi-k2.5",
-    "messages": [{"role": "user", "content": "Hello!"}]
-  }' | jq .
-
-# Fetch catalog for Codex
-curl -fsS $BASE_URL/codex/model-catalog.json -o /tmp/codex-model-catalog.json
-```
-
-## Recommended Models (April 12, 2026)
-
-Below is a curated list of Cloudflare Workers AI text generation models optimized for coding tasks as of April 12, 2026, ranked by SWE-bench Verified performance. Each model is mapped to comparable Claude and OpenAI models based on published benchmarks and community evaluations.
-
-| Model                       | SWE-bench Verified | Context Window | Comparable Claude Model       | Comparable OpenAI Model |
-| --------------------------- | ------------------ | -------------- | ----------------------------- | ----------------------- |
-| `@cf/moonshotai/kimi-k2.5`  | 76.8%              | 256k           | Claude Sonnet 4.5             | GPT-4.1                 |
-| `@cf/openai/gpt-oss-120b`   | 62.4%              | 131k           | Claude Sonnet 4 ~ 4.5         | GPT-4.1                 |
-| `@cf/zai-org/glm-4.7-flash` | 59.2%              | 200k           | Claude 3.5 Haiku ~ 3.5 Sonnet | GPT-4o-mini             |
-
-## Codex Usage
-
-### 1. Shell wrapper (Recommended)
-
-Add to shell profile:
-
-```bash
 codexcf() {
   local proxy_port="${CODEXCF_PROXY_PORT:-4319}"
   local default_model="${CODEXCF_MODEL:-@cf/moonshotai/kimi-k2.5}"
@@ -239,9 +132,10 @@ codexcf() {
 }
 ```
 
-Usage:
+Then:
 
 ```bash
+source ~/.zshrc
 codexcf "Hello, how are you?"
 codexcf -m @cf/openai/gpt-oss-120b "Explain quantum computing"
 ```
@@ -270,7 +164,7 @@ curl -fsS http://127.0.0.1:4319/codex/model-catalog.json -o /tmp/codex-model-cat
 codex -p kimi
 ```
 
-### 3. Inline override (no config files)
+### 3. Inline override
 
 ```bash
 curl -fsS http://127.0.0.1:4319/codex/model-catalog.json -o /tmp/codex-model-catalog.json
@@ -285,15 +179,118 @@ codex \
   -c 'model_providers.cloudflare_proxy.supports_websockets=false'
 ```
 
-## Prompt caching
+## Recommended Models
 
-The proxy forwards a stable `x-session-affinity` value derived from:
+Cloudflare Workers AI text generation models ranked by SWE-bench Verified performance (as of April 2026):
 
-1. incoming `x-session-affinity`
-2. incoming `session_id`
+| Model                       | SWE-bench Verified | Context Window | Comparable Claude Model        | Comparable OpenAI Model |
+| --------------------------- | ------------------ | -------------- | ------------------------------ | ----------------------- |
+| `@cf/moonshotai/kimi-k2.5`  | 76.8%              | 256k           | Claude Sonnet 4.5              | GPT-4.1                 |
+| `@cf/openai/gpt-oss-120b`   | 62.4%              | 131k           | Claude Sonnet 4 ~ 4.5          | GPT-4.1                 |
+| `@cf/zai-org/glm-4.7-flash` | 59.2%              | 200k           | Claude 3.5 Haiku ~ 3.5 Sonnet  | GPT-4o-mini             |
+
+## Running as a Daemon
+
+### Manual background start
+
+```bash
+cd /path/to/codex-workers-ai-proxy
+nohup npm start >> ~/.codex-workers-ai-proxy.log 2>&1 &
+echo $! > ~/.codex-workers-ai-proxy.pid
+```
+
+### Stop the daemon
+
+```bash
+# Using PID file
+kill "$(cat ~/.codex-workers-ai-proxy.pid)" 2>/dev/null && rm ~/.codex-workers-ai-proxy.pid
+
+# Or kill by port
+kill "$(lsof -t -i:4319)" 2>/dev/null
+```
+
+### View logs
+
+```bash
+tail -f ~/.codex-workers-ai-proxy.log           # Real-time
+tail -n 100 ~/.codex-workers-ai-proxy.log       # Recent lines
+grep "ERROR" ~/.codex-workers-ai-proxy.log      # Search errors
+```
+
+> **Tip:** If using the [Shell wrapper](#1-shell-wrapper-recommended), the daemon management is handled automatically by `codexcf_start`.
+
+## API Endpoints
+
+| Method | Path                      | Description                      |
+| ------ | ------------------------- | -------------------------------- |
+| POST   | `/v1/responses`           | Create a response (Responses API)|
+| GET    | `/v1/responses/:id`       | Retrieve a response              |
+| POST   | `/v1/chat/completions`    | Chat completion (OpenAI compat)  |
+| GET    | `/v1/models`              | List available models            |
+| GET    | `/codex/model-catalog.json` | Model catalog for Codex CLI    |
+| GET    | `/health`                 | Health check                     |
+
+### Testing the API
+
+```bash
+BASE_URL="http://127.0.0.1:4319"
+
+# Health check
+curl -s $BASE_URL/health
+
+# List models
+curl -s $BASE_URL/v1/models | jq '.data[].id'
+
+# Chat completion
+curl -X POST $BASE_URL/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "@cf/moonshotai/kimi-k2.5",
+    "messages": [{"role": "user", "content": "Hello!"}]
+  }' | jq .
+```
+
+## Prompt Caching
+
+The proxy forwards a stable `x-session-affinity` value derived from (in priority order):
+
+1. Incoming `x-session-affinity` header
+2. Incoming `session_id`
 3. `prompt_cache_key`
 4. `x-client-request-id`
 5. `previous_response_id`
+
+## Troubleshooting
+
+| Symptom             | Solution                                                  |
+| ------------------- | --------------------------------------------------------- |
+| `EADDRINUSE`        | Port 4319 in use. `lsof -i:4319` to check                 |
+| `401 Unauthorized`  | Verify `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
+| `403 Forbidden`     | Token needs `Workers AI:Read` permission                  |
+| Empty model catalog | Enable Workers AI in Cloudflare Dashboard                 |
+| Connection refused  | Start proxy: `npm start`                                  |
+
+### Debug mode
+
+```bash
+npm start                    # Foreground with full output
+node --inspect src/index.ts  # With Node.js debugger
+```
+
+Attach debugger via Chrome DevTools (`chrome://inspect`) or VS Code "Attach to Process".
+
+### Check if proxy is running
+
+```bash
+# macOS
+lsof -nP -iTCP:4319 -sTCP:LISTEN
+
+# Linux
+ss -tlnp | grep 4319
+
+# Quick health check
+curl -s http://127.0.0.1:4319/health && echo "OK" || echo "Not responding"
+```
 
 ## Development
 
@@ -303,3 +300,10 @@ npm test         # Run tests
 npm run dev      # Dev mode (Node)
 npm run dev:bun  # Dev mode (Bun)
 ```
+
+## Limitations
+
+- Only exposes Workers AI text generation models.
+- `web_search` tools are only translated when `external_web_access=true`.
+- The SSE stream is synthesized for compatibility.
+- Occasionally pauses during tool calling or thinking; type `go` or `continue` to resume.
