@@ -1,0 +1,38 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createCodexModelCatalog } from "../src/catalog.ts";
+
+test("createCodexModelCatalog emits Codex-compatible picker entries", () => {
+  const catalog = createCodexModelCatalog([
+    {
+      name: "@cf/openai/gpt-oss-120b",
+      description: "Open model",
+      properties: [
+        { property_id: "context_window", value: "128000" },
+        { property_id: "function_calling", value: "true" },
+      ],
+      task: { name: "Text Generation" },
+    },
+    {
+      name: "@cf/moonshotai/kimi-k2.5",
+      description: "Kimi model",
+      properties: [
+        { property_id: "context_window", value: "256000" },
+        { property_id: "function_calling", value: "true" },
+        { property_id: "vision", value: "true" },
+      ],
+      task: { name: "Text Generation" },
+    },
+  ]);
+
+  assert.equal(catalog.models.length, 2);
+  assert.equal(catalog.models[0]?.slug, "@cf/moonshotai/kimi-k2.5");
+  assert.equal(catalog.models[0]?.visibility, "list");
+  assert.equal(catalog.models[0]?.supports_parallel_tool_calls, true);
+  assert.equal(catalog.models[0]?.supports_image_detail_original, true);
+  assert.deepEqual(catalog.models[0]?.input_modalities, ["text", "image"]);
+  assert.equal(catalog.models[0]?.context_window, 256000);
+  assert.equal(catalog.models[0]?.default_reasoning_level, undefined);
+  assert.equal(catalog.models[1]?.slug, "@cf/openai/gpt-oss-120b");
+});

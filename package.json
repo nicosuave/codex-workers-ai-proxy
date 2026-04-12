@@ -1,0 +1,31 @@
+{
+  "name": "codex-workers-ai-proxy",
+  "version": "0.1.0",
+  "description": "OpenAI Responses API proxy for Codex CLI backed by Cloudflare Workers AI.",
+  "type": "module",
+  "main": "src/server.ts",
+  "scripts": {
+    "start": "node src/server.ts",
+    "dev": "node --watch src/server.ts",
+    "start:bun": "bun run src/server.ts",
+    "dev:bun": "bun --watch src/server.ts",
+    "test": "node --test",
+    "test:bun": "bun test",
+    "check": "tsc --noEmit"
+  },
+  "keywords": [
+    "codex",
+    "cloudflare",
+    "workers-ai",
+    "responses-api",
+    "proxy"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=23.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.6.0",
+    "typescript": "^5.9.3"
+  }
+}
