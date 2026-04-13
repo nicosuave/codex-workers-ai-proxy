@@ -4,8 +4,23 @@ import test from "node:test";
 import {
   buildChatCompletionRequest,
   createResponseEnvelope,
+  createStoredHistory,
+  relayChatCompletionStream,
   streamResponse,
 } from "../src/openai-responses.ts";
+
+function streamFromStrings(chunks: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+}
 
 test("buildChatCompletionRequest converts Responses input to chat messages", () => {
   const input = {
@@ -42,6 +57,119 @@ test("buildChatCompletionRequest converts Responses input to chat messages", () 
   assert.equal(chatRequest.messages[2]?.role, "assistant");
   assert.equal(chatRequest.messages[3]?.role, "tool");
   assert.equal(chatRequest.tools?.[0]?.function.name, "hello");
+  assert.equal(chatRequest.chat_template_kwargs?.enable_thinking, true);
+  assert.equal(chatRequest.chat_template_kwargs?.clear_thinking, false);
+});
+
+test("buildChatCompletionRequest patches empty Kimi tool schemas", () => {
+  const { chatRequest } = buildChatCompletionRequest(
+    {
+      model: "@cf/moonshotai/kimi-k2.5",
+      tools: [
+        {
+          type: "function",
+          name: "noop",
+          description: "No args",
+          parameters: {
+            type: "object",
+            properties: {},
+          },
+        },
+      ],
+    },
+    null,
+  );
+
+  const parameters = chatRequest.tools?.[0]?.function.parameters;
+  assert.deepEqual(parameters, {
+    type: "object",
+    properties: {
+      _dummy: { type: "null", description: "No parameters required" },
+    },
+    additionalProperties: false,
+  });
+});
+
+test("buildChatCompletionRequest preserves Kimi reasoning_content across turns", () => {
+  const { chatRequest } = buildChatCompletionRequest(
+    {
+      model: "@cf/moonshotai/kimi-k2.5",
+      input: "continue",
+      tools: [
+        {
+          type: "function",
+          name: "shell",
+          description: "Run shell",
+          parameters: {
+            type: "object",
+            properties: {
+              cmd: { type: "string" },
+            },
+            required: ["cmd"],
+          },
+        },
+      ],
+    },
+    [
+      { role: "user", content: "solve this" },
+      {
+        role: "assistant",
+        content: "",
+        reasoning_content: "step by step hidden reasoning",
+        tool_calls: [
+          {
+            id: "call_1",
+            type: "function",
+            function: {
+              name: "shell",
+              arguments: "{\"cmd\":\"pwd\"}",
+            },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        tool_call_id: "call_1",
+        content: "/tmp",
+      },
+    ],
+  );
+
+  const assistantMessage = chatRequest.messages[1] as {
+    role: string;
+    reasoning_content?: string | null;
+  };
+  assert.equal(chatRequest.chat_template_kwargs?.enable_thinking, true);
+  assert.equal(chatRequest.chat_template_kwargs?.clear_thinking, false);
+  assert.equal(assistantMessage.role, "assistant");
+  assert.equal(assistantMessage.reasoning_content, "step by step hidden reasoning");
+});
+
+test("buildChatCompletionRequest strips Kimi reasoning_content when thinking disabled", () => {
+  const { chatRequest } = buildChatCompletionRequest(
+    {
+      model: "@cf/moonshotai/kimi-k2.5",
+      chat_template_kwargs: {
+        enable_thinking: false,
+      },
+      input: "continue",
+    },
+    [
+      { role: "user", content: "solve this" },
+      {
+        role: "assistant",
+        content: "",
+        reasoning_content: "step by step hidden reasoning",
+      },
+    ],
+  );
+
+  const assistantMessage = chatRequest.messages[1] as {
+    role: string;
+    reasoning_content?: string | null;
+  };
+  assert.equal(chatRequest.chat_template_kwargs?.enable_thinking, false);
+  assert.equal("reasoning_content" in assistantMessage, false);
 });
 
 test("createResponseEnvelope maps tool calls to Responses output", () => {
@@ -84,6 +212,122 @@ test("createResponseEnvelope maps tool calls to Responses output", () => {
       ? envelope.output[0].call_id
       : "",
     "call_1",
+  );
+});
+
+test("createResponseEnvelope drops malformed Kimi tool calls", () => {
+  const envelope = createResponseEnvelope(
+    {
+      model: "@cf/moonshotai/kimi-k2.5",
+      tools: [],
+    },
+    {
+      model: "@cf/moonshotai/kimi-k2.5",
+      choices: [
+        {
+          message: {
+            content: null,
+            tool_calls: [
+              {
+                id: "",
+                type: "function",
+                function: {
+                  name: "broken",
+                  arguments: "",
+                },
+              },
+              {
+                id: "call_2",
+                type: "function",
+                function: {
+                  name: "sum",
+                  arguments: "",
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
+  );
+
+  assert.equal(envelope.output.length, 1);
+  assert.equal(envelope.output[0]?.type, "function_call");
+  assert.equal(
+    envelope.output[0]?.type === "function_call"
+      ? envelope.output[0].arguments
+      : "",
+    "{}",
+  );
+});
+
+test("createStoredHistory keeps only sanitized Kimi tool calls", () => {
+  const history = createStoredHistory(
+    [{ role: "user", content: "hi" }],
+    {
+      choices: [
+        {
+          message: {
+            content: null,
+            tool_calls: [
+              {
+                id: "call_3",
+                type: "function",
+                function: {
+                  name: "shell",
+                  arguments: "pwd",
+                },
+              },
+              {
+                id: "",
+                type: "function",
+                function: {
+                  name: "broken",
+                  arguments: "{\"cmd\":\"pwd\"}",
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
+    "@cf/moonshotai/kimi-k2.5",
+  );
+
+  assert.equal(history.length, 2);
+  assert.equal(history[1]?.role, "assistant");
+  assert.deepEqual(history[1]?.tool_calls, [
+    {
+      id: "call_3",
+      type: "function",
+      function: {
+        name: "shell",
+        arguments: "{\"value\":\"pwd\"}",
+      },
+    },
+  ]);
+});
+
+test("createStoredHistory preserves Kimi reasoning_content for next turn", () => {
+  const history = createStoredHistory(
+    [{ role: "user", content: "hi" }],
+    {
+      choices: [
+        {
+          message: {
+            content: "done",
+            reasoning_content: "hidden chain",
+          },
+        },
+      ],
+    },
+    "@cf/moonshotai/kimi-k2.5",
+  );
+
+  assert.equal(history[1]?.role, "assistant");
+  assert.equal(
+    (history[1] as { reasoning_content?: string | null }).reasoning_content,
+    "hidden chain",
   );
 });
 
@@ -171,4 +415,109 @@ test("streamResponse emits Codex-compatible lifecycle events", () => {
   );
   assert.equal(chunks.at(-2), "data: [DONE]\n\n");
   assert.equal(chunks.at(-1), "__END__");
+});
+
+test("relayChatCompletionStream forwards live reasoning and text deltas", async () => {
+  const chunks: string[] = [];
+  const res = {
+    write(value: string) {
+      chunks.push(value);
+    },
+    end() {
+      chunks.push("__END__");
+    },
+  };
+
+  const result = await relayChatCompletionStream(
+    res,
+    {
+      model: "@cf/moonshotai/kimi-k2.5",
+      stream: true,
+      tools: [],
+    },
+    [{ role: "user", content: "hi" }],
+    streamFromStrings([
+      'data: {"choices":[{"delta":{"reasoning_content":"plan "}}]}\n\n',
+      'data: {"choices":[{"delta":{"reasoning_content":"next"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"done"}}]}\n\n',
+      'data: {"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n',
+      "data: [DONE]\n\n",
+    ]),
+  );
+
+  const events = chunks
+    .filter((chunk) => chunk.startsWith("data: {"))
+    .map((chunk) => JSON.parse(chunk.slice(6)) as { type: string });
+
+  assert.deepEqual(
+    events.map((event) => event.type),
+    [
+      "response.created",
+      "response.in_progress",
+      "response.output_item.added",
+      "response.reasoning_text.delta",
+      "response.reasoning_text.delta",
+      "response.output_item.added",
+      "response.output_text.delta",
+      "response.output_item.done",
+      "response.output_item.done",
+      "response.completed",
+    ],
+  );
+  assert.equal(result.response.usage.total_tokens, 5);
+  assert.equal(
+    (result.history[1] as { reasoning_content?: string | null }).reasoning_content,
+    "plan next",
+  );
+  assert.equal(result.response.output_text, "done");
+  assert.equal(chunks.at(-2), "data: [DONE]\n\n");
+  assert.equal(chunks.at(-1), "__END__");
+});
+
+test("relayChatCompletionStream emits function calls from streamed tool deltas", async () => {
+  const chunks: string[] = [];
+  const res = {
+    write(value: string) {
+      chunks.push(value);
+    },
+    end() {
+      chunks.push("__END__");
+    },
+  };
+
+  const result = await relayChatCompletionStream(
+    res,
+    {
+      model: "@cf/moonshotai/kimi-k2.5",
+      stream: true,
+      tools: [],
+    },
+    [{ role: "user", content: "run pwd" }],
+    streamFromStrings([
+      'data: {"choices":[{"delta":{"reasoning_content":"use tool "}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"shell","arguments":"{\\"cmd\\":\\""}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"pwd\\"}"}}]}}]}\n\n',
+      'data: {"choices":[{"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":8,"completion_tokens":4,"total_tokens":12}}\n\n',
+      "data: [DONE]\n\n",
+    ]),
+  );
+
+  const functionCallEvent = chunks
+    .filter((chunk) => chunk.startsWith("data: {"))
+    .map((chunk) => JSON.parse(chunk.slice(6)) as { type: string; item?: { type?: string; arguments?: string } })
+    .find((event) => event.type === "response.output_item.done" && event.item?.type === "function_call");
+
+  assert.ok(functionCallEvent);
+  assert.equal(functionCallEvent?.item?.arguments, '{"cmd":"pwd"}');
+  assert.equal(result.response.output[0]?.type, "function_call");
+  assert.equal(
+    result.response.output[0]?.type === "function_call"
+      ? result.response.output[0].arguments
+      : "",
+    '{"cmd":"pwd"}',
+  );
+  assert.equal(
+    (result.history[1] as { reasoning_content?: string | null }).reasoning_content,
+    "use tool ",
+  );
 });

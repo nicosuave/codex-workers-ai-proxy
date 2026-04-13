@@ -308,5 +308,5 @@ npm run dev:bun  # Dev mode (Bun)
 
 - Only exposes Workers AI text generation models.
 - `web_search` tools are only translated when `external_web_access=true`.
-- The SSE stream is synthesized for compatibility.
-- Occasionally pauses during tool calling or thinking; type `go` or `continue` to resume.
+- `Responses API` streaming is translated from Workers AI chat-completions SSE in real time.
+- Kimi thinking turns keep `reasoning_content` in proxy-side history for the next turn and stream live reasoning deltas to Codex when available.

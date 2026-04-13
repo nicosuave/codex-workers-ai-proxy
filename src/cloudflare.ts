@@ -97,6 +97,53 @@ export async function createChatCompletion(
   );
 }
 
+export async function createChatCompletionStream(
+  config: Config,
+  body: ChatCompletionRequest,
+  sessionAffinity: string | null,
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${config.cloudflareApiToken}`,
+    "content-type": "application/json",
+  };
+
+  if (sessionAffinity) {
+    headers["x-session-affinity"] = sessionAffinity;
+  }
+
+  const response = await fetch(
+    `${config.workersAiBaseUrl}/v1/chat/completions`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    },
+  );
+
+  if (response.ok) {
+    return response;
+  }
+
+  const text = await response.text();
+  let payload: ErrorPayload | null = null;
+
+  if (text) {
+    try {
+      payload = JSON.parse(text) as ErrorPayload;
+    } catch {
+      payload = { raw: text };
+    }
+  }
+
+  const message =
+    payload?.error?.message ||
+    payload?.errors?.[0]?.message ||
+    response.statusText ||
+    "Cloudflare Workers AI request failed";
+
+  throw new HttpError(message, response.status, payload);
+}
+
 export async function searchModels(
   config: Config,
   query: Record<string, boolean | number | string | null | undefined>,

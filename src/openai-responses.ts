@@ -27,6 +27,13 @@ import type {
   WebSearchToolDefinition,
   WrappedFunctionToolDefinition,
 } from "./types.ts";
+import {
+  applyKimiWorkarounds,
+  getReasoningContent,
+  isKimiModel,
+  sanitizeToolCalls,
+  stripReasoningContent,
+} from "./utils/kimi-compat.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -400,7 +407,9 @@ export function buildChatCompletionRequest(
   chatRequest: ChatCompletionRequest;
   messages: ChatMessage[];
 } {
-  const messages = previousHistory ? structuredClone(previousHistory) : [];
+  const messages = previousHistory
+    ? stripReasoningContent(structuredClone(previousHistory))
+    : [];
 
   if (!previousHistory?.length && body.instructions) {
     messages.push({
@@ -416,6 +425,10 @@ export function buildChatCompletionRequest(
     messages,
     stream: false,
   };
+
+  if (body.chat_template_kwargs) {
+    request.chat_template_kwargs = body.chat_template_kwargs;
+  }
 
   const tools = toChatTools(body.tools);
   if (tools.length > 0) {
@@ -448,8 +461,10 @@ export function buildChatCompletionRequest(
     request.stop = body.stop;
   }
 
+  const patchedRequest = applyKimiWorkarounds(request);
+
   return {
-    chatRequest: request,
+    chatRequest: patchedRequest,
     messages,
   };
 }
@@ -511,8 +526,12 @@ function getChoice(chatCompletion: ChatCompletionResponse): ChatCompletionChoice
 
 function createOutputItems(
   chatCompletion: ChatCompletionResponse,
+  model: string,
 ): ResponseOutputItem[] {
   const message = getChoice(chatCompletion).message ?? {};
+  const toolCalls = isKimiModel(model)
+    ? sanitizeToolCalls(message.tool_calls)
+    : (message.tool_calls ?? []);
   const output: ResponseOutputItem[] = [];
 
   if (message.content) {
@@ -531,7 +550,7 @@ function createOutputItems(
     });
   }
 
-  for (const toolCall of message.tool_calls ?? []) {
+  for (const toolCall of toolCalls) {
     output.push({
       id: generateId("fc"),
       type: "function_call",
@@ -548,18 +567,27 @@ function createOutputItems(
 export function createStoredHistory(
   messages: ChatMessage[],
   chatCompletion: ChatCompletionResponse,
+  model: string,
 ): ChatMessage[] {
   const history = structuredClone(messages);
   const message = getChoice(chatCompletion).message ?? {};
+  const toolCalls = isKimiModel(model)
+    ? sanitizeToolCalls(message.tool_calls)
+    : (message.tool_calls ?? []);
+  const reasoningContent = getReasoningContent(message);
 
-  if (message.content || (message.tool_calls?.length ?? 0) > 0) {
+  if (message.content || toolCalls.length > 0 || reasoningContent) {
     const assistantMessage: ChatMessage = {
       role: "assistant",
       content: message.content ?? "",
     };
 
-    if (message.tool_calls?.length) {
-      assistantMessage.tool_calls = message.tool_calls;
+    if (toolCalls.length) {
+      assistantMessage.tool_calls = toolCalls;
+    }
+
+    if (reasoningContent) {
+      assistantMessage.reasoning_content = reasoningContent;
     }
 
     history.push(assistantMessage);
@@ -573,8 +601,10 @@ export function createResponseEnvelope(
   chatCompletion: ChatCompletionResponse,
 ): ResponseEnvelope {
   const responseId = generateId("resp");
-  const output = createOutputItems(chatCompletion);
+  const output = createOutputItems(chatCompletion, body.model);
   const usage = createUsage(chatCompletion.usage);
+  const message = getChoice(chatCompletion).message ?? {};
+  const reasoningContent = getReasoningContent(message);
   const outputText = output
     .filter(
       (item): item is ResponseMessageOutputItem => item.type === "message",
@@ -596,7 +626,7 @@ export function createResponseEnvelope(
     output_text: outputText || null,
     parallel_tool_calls: body.parallel_tool_calls ?? false,
     previous_response_id: body.previous_response_id ?? null,
-    reasoning: getChoice(chatCompletion).message?.reasoning
+    reasoning: message.reasoning || reasoningContent
       ? {
           effort: body.reasoning?.effort ?? null,
           summary: [],
@@ -653,6 +683,457 @@ function messageOutputText(
   item: ResponseMessageOutputItem | undefined,
 ): string {
   return item?.content[0]?.text ?? "";
+}
+
+function createInitialStreamingResponse(
+  body: ResponseRequestBody,
+  responseId: string,
+): ResponseEnvelope {
+  return {
+    id: responseId,
+    object: "response",
+    created_at: Math.floor(Date.now() / 1000),
+    status: "completed",
+    error: null,
+    incomplete_details: null,
+    instructions: body.instructions ?? null,
+    model: body.model,
+    output: [],
+    output_text: null,
+    parallel_tool_calls: body.parallel_tool_calls ?? false,
+    previous_response_id: body.previous_response_id ?? null,
+    reasoning: body.reasoning
+      ? {
+          effort: body.reasoning.effort ?? null,
+          summary: [],
+        }
+      : null,
+    store: body.store ?? false,
+    temperature: body.temperature ?? null,
+    tool_choice: body.tool_choice ?? "auto",
+    tools: [...(body.tools ?? [])],
+    top_p: body.top_p ?? null,
+    usage: {
+      input_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+    },
+  };
+}
+
+async function* readResponseTextChunks(
+  stream: ReadableStream<Uint8Array>,
+): AsyncGenerator<string> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+
+      if (value) {
+        yield decoder.decode(value, { stream: true });
+      }
+    }
+
+    const tail = decoder.decode();
+    if (tail) {
+      yield tail;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function* parseSseDataStream(
+  chunks: AsyncIterable<string>,
+): AsyncGenerator<string> {
+  let buffer = "";
+
+  for await (const chunk of chunks) {
+    buffer += chunk.replaceAll("\r\n", "\n");
+
+    while (true) {
+      const boundary = buffer.indexOf("\n\n");
+      if (boundary === -1) {
+        break;
+      }
+
+      const rawEvent = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+
+      const dataLines = rawEvent
+        .split("\n")
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart());
+
+      if (dataLines.length > 0) {
+        yield dataLines.join("\n");
+      }
+    }
+  }
+
+  const remainder = buffer.trim();
+  if (remainder) {
+    const dataLines = remainder
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart());
+
+    if (dataLines.length > 0) {
+      yield dataLines.join("\n");
+    }
+  }
+}
+
+interface StreamingChunkToolCallState {
+  id?: string;
+  name?: string;
+  arguments: string;
+}
+
+interface StreamingRelayState {
+  text: string;
+  reasoningText: string;
+  usage?: ChatCompletionUsage;
+  finishReason: string | null;
+  messageItemId: string;
+  reasoningItemId: string;
+  toolCalls: Map<number, StreamingChunkToolCallState>;
+  emittedMessageAdded: boolean;
+  emittedReasoningAdded: boolean;
+  emittedToolCallsDone: boolean;
+}
+
+function toSanitizableToolCall(
+  toolCall: StreamingChunkToolCallState,
+): { id?: string; function?: { name?: string; arguments?: string } } {
+  const result: { id?: string; function?: { name?: string; arguments?: string } } = {};
+
+  if (toolCall.id) {
+    result.id = toolCall.id;
+  }
+
+  const functionPayload: { name?: string; arguments?: string } = {};
+  if (toolCall.name) {
+    functionPayload.name = toolCall.name;
+  }
+  if (toolCall.arguments) {
+    functionPayload.arguments = toolCall.arguments;
+  }
+
+  if (Object.keys(functionPayload).length > 0) {
+    result.function = functionPayload;
+  }
+
+  return result;
+}
+
+function emitSequencedSse(
+  res: { write: (chunk: string) => void },
+  state: { sequenceNumber: number },
+  payload: Record<string, unknown>,
+): void {
+  writeSse(res, {
+    ...payload,
+    sequence_number: state.sequenceNumber++,
+  });
+}
+
+function appendToolCallDelta(
+  state: StreamingRelayState,
+  deltaToolCalls: Array<{
+    index?: number;
+    id?: string;
+    function?: { name?: string; arguments?: string };
+  }>,
+): void {
+  for (const toolCall of deltaToolCalls) {
+    const index = toolCall.index ?? 0;
+    const current = state.toolCalls.get(index) ?? { arguments: "" };
+
+    if (toolCall.id) {
+      current.id = toolCall.id;
+    }
+
+    if (toolCall.function?.name) {
+      current.name = current.name
+        ? `${current.name}${toolCall.function.name}`
+        : toolCall.function.name;
+    }
+
+    if (toolCall.function?.arguments) {
+      current.arguments += toolCall.function.arguments;
+    }
+
+    state.toolCalls.set(index, current);
+  }
+}
+
+function emitStreamingToolCalls(
+  res: { write: (chunk: string) => void },
+  sequence: { sequenceNumber: number },
+  responseId: string,
+  state: StreamingRelayState,
+): void {
+  if (state.emittedToolCallsDone || state.toolCalls.size === 0) {
+    return;
+  }
+
+  const toolCalls = sanitizeToolCalls(
+    [...state.toolCalls.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, toolCall]) => toSanitizableToolCall(toolCall)),
+  );
+
+  for (const [outputIndex, toolCall] of toolCalls.entries()) {
+    emitSequencedSse(res, sequence, {
+      type: "response.output_item.done",
+      response_id: responseId,
+      output_index: outputIndex,
+      item: {
+        type: "function_call",
+        call_id: toolCall.id,
+        name: toolCall.function.name,
+        arguments: toolCall.function.arguments,
+      },
+    });
+  }
+
+  state.emittedToolCallsDone = true;
+}
+
+function createChatCompletionFromStreamState(
+  state: StreamingRelayState,
+): ChatCompletionResponse {
+  const toolCalls = sanitizeToolCalls(
+    [...state.toolCalls.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, toolCall]) => toSanitizableToolCall(toolCall)),
+  );
+
+  const response: ChatCompletionResponse = {
+    choices: [
+      {
+        message: {
+          content: state.text || null,
+          reasoning_content: state.reasoningText || null,
+          tool_calls: toolCalls,
+        },
+      },
+    ],
+  };
+
+  if (state.usage) {
+    response.usage = state.usage;
+  }
+
+  return response;
+}
+
+function emitStreamingFailure(
+  res: { end: () => void; write: (chunk: string) => void },
+  responseId: string,
+  sequence: { sequenceNumber: number },
+  error: unknown,
+): void {
+  const message = error instanceof Error ? error.message : "Streaming proxy failed";
+
+  emitSequencedSse(res, sequence, {
+    type: "response.failed",
+    response: {
+      id: responseId,
+      error: {
+        message,
+      },
+    },
+  });
+  res.write("data: [DONE]\n\n");
+  res.end();
+}
+
+export async function relayChatCompletionStream(
+  res: { end: () => void; write: (chunk: string) => void },
+  body: ResponseRequestBody,
+  messages: ChatMessage[],
+  upstreamStream: ReadableStream<Uint8Array>,
+): Promise<{
+  history: ChatMessage[];
+  response: ResponseEnvelope;
+}> {
+  const sequence = { sequenceNumber: 1 };
+  const responseId = generateId("resp");
+  const initial = createInitialStreamingResponse(body, responseId);
+  const relayState: StreamingRelayState = {
+    text: "",
+    reasoningText: "",
+    finishReason: null,
+    messageItemId: generateId("msg"),
+    reasoningItemId: generateId("rs"),
+    toolCalls: new Map(),
+    emittedMessageAdded: false,
+    emittedReasoningAdded: false,
+    emittedToolCallsDone: false,
+  };
+
+  emitSequencedSse(res, sequence, {
+    type: "response.created",
+    response: {
+      ...initial,
+      status: "in_progress",
+    },
+  });
+  emitSequencedSse(res, sequence, {
+    type: "response.in_progress",
+    response: {
+      ...initial,
+      status: "in_progress",
+    },
+  });
+
+  try {
+    for await (const data of parseSseDataStream(readResponseTextChunks(upstreamStream))) {
+      if (data === "[DONE]") {
+        break;
+      }
+
+      const payload = JSON.parse(data) as {
+        choices?: Array<{
+          delta?: {
+            content?: string | null;
+            reasoning_content?: string | null;
+            tool_calls?: Array<{
+              index?: number;
+              id?: string;
+              function?: { name?: string; arguments?: string };
+            }>;
+          };
+          finish_reason?: string | null;
+        }>;
+        usage?: ChatCompletionUsage;
+      };
+
+      if (payload.usage) {
+        relayState.usage = payload.usage;
+      }
+
+      for (const choice of payload.choices ?? []) {
+        const delta = choice.delta ?? {};
+
+        if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
+          if (!relayState.emittedReasoningAdded) {
+            relayState.emittedReasoningAdded = true;
+            emitSequencedSse(res, sequence, {
+              type: "response.output_item.added",
+              response_id: responseId,
+              output_index: 0,
+              item: {
+                type: "reasoning",
+                id: relayState.reasoningItemId,
+                summary: [],
+              },
+            });
+          }
+
+          relayState.reasoningText += delta.reasoning_content;
+          emitSequencedSse(res, sequence, {
+            type: "response.reasoning_text.delta",
+            response_id: responseId,
+            item_id: relayState.reasoningItemId,
+            output_index: 0,
+            content_index: 0,
+            delta: delta.reasoning_content,
+          });
+        }
+
+        if (typeof delta.content === "string" && delta.content.length > 0) {
+          if (!relayState.emittedMessageAdded) {
+            relayState.emittedMessageAdded = true;
+            emitSequencedSse(res, sequence, {
+              type: "response.output_item.added",
+              response_id: responseId,
+              output_index: relayState.emittedReasoningAdded ? 1 : 0,
+              item: {
+                type: "message",
+                id: relayState.messageItemId,
+                role: "assistant",
+                content: [{ type: "output_text", text: "" }],
+              },
+            });
+          }
+
+          relayState.text += delta.content;
+          emitSequencedSse(res, sequence, {
+            type: "response.output_text.delta",
+            response_id: responseId,
+            item_id: relayState.messageItemId,
+            output_index: relayState.emittedReasoningAdded ? 1 : 0,
+            content_index: 0,
+            delta: delta.content,
+          });
+        }
+
+        if (delta.tool_calls?.length) {
+          appendToolCallDelta(relayState, delta.tool_calls);
+        }
+
+        if (choice.finish_reason) {
+          relayState.finishReason = choice.finish_reason;
+        }
+      }
+    }
+
+    if (relayState.emittedReasoningAdded) {
+      emitSequencedSse(res, sequence, {
+        type: "response.output_item.done",
+        response_id: responseId,
+        output_index: 0,
+        item: {
+          type: "reasoning",
+          id: relayState.reasoningItemId,
+          summary: [],
+          content: relayState.reasoningText
+            ? [{ type: "reasoning_text", text: relayState.reasoningText }]
+            : [],
+        },
+      });
+    }
+
+    if (relayState.emittedMessageAdded) {
+      emitSequencedSse(res, sequence, {
+        type: "response.output_item.done",
+        response_id: responseId,
+        output_index: relayState.emittedReasoningAdded ? 1 : 0,
+        item: {
+          type: "message",
+          id: relayState.messageItemId,
+          role: "assistant",
+          content: [{ type: "output_text", text: relayState.text, annotations: [] }],
+        },
+      });
+    }
+
+    emitStreamingToolCalls(res, sequence, responseId, relayState);
+
+    const chatCompletion = createChatCompletionFromStreamState(relayState);
+    const response = createResponseEnvelope(body, chatCompletion);
+    const history = createStoredHistory(messages, chatCompletion, body.model);
+
+    emitSequencedSse(res, sequence, {
+      type: "response.completed",
+      response,
+    });
+    res.write("data: [DONE]\n\n");
+    res.end();
+
+    return { response, history };
+  } catch (error) {
+    emitStreamingFailure(res, responseId, sequence, error);
+    throw error;
+  }
 }
 
 export function streamResponse(

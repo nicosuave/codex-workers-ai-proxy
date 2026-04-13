@@ -2,7 +2,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { fileURLToPath } from "node:url";
 
 import { getCodexModelCatalog } from "./catalog.ts";
-import { createChatCompletion, listModels, searchModels } from "./cloudflare.ts";
+import {
+  createChatCompletion,
+  createChatCompletionStream,
+  listModels,
+  searchModels,
+} from "./cloudflare.ts";
 import { loadConfig } from "./config.ts";
 import { HttpError } from "./http-error.ts";
 import {
@@ -11,9 +16,11 @@ import {
   createModelsList,
   createResponseEnvelope,
   createStoredHistory,
+  relayChatCompletionStream,
   streamResponse,
 } from "./openai-responses.ts";
 import { MemoryStore } from "./store.ts";
+import { applyKimiWorkarounds, stripReasoningContent } from "./utils/kimi-compat.ts";
 import type {
   ChatMessage,
   ChatCompletionRequest,
@@ -188,8 +195,12 @@ async function handleChatCompletions(
 ): Promise<void> {
   const body = await readJsonBody<ChatCompletionRequest>(req);
   await assertTextGenerationModel(body.model);
+  const patchedBody = applyKimiWorkarounds({
+    ...body,
+    messages: stripReasoningContent(body.messages ?? []),
+  });
   const sessionAffinity = buildSessionAffinity(req.headers, body);
-  const payload = await createChatCompletion(config, body, sessionAffinity);
+  const payload = await createChatCompletion(config, patchedBody, sessionAffinity);
   sendJson(res, 200, payload);
 }
 
@@ -207,28 +218,54 @@ async function handleResponses(
     previousHistory,
   );
   const sessionAffinity = buildSessionAffinity(req.headers, body);
+
+  if (body.stream !== false) {
+    const streamRequest: ChatCompletionRequest = {
+      ...chatRequest,
+      stream: true,
+      stream_options: {
+        include_usage: true,
+      },
+    };
+    const upstreamStream = await createChatCompletionStream(
+      config,
+      streamRequest,
+      sessionAffinity,
+    );
+
+    if (!upstreamStream.body) {
+      throw new HttpError("Workers AI streaming response did not include a body", 502);
+    }
+
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+    });
+
+    const { response, history } = await relayChatCompletionStream(
+      res,
+      body,
+      messages,
+      upstreamStream.body,
+    );
+    store.setResponse(response.id, response);
+    store.setHistory(response.id, history);
+    return;
+  }
+
   const chatCompletion = await createChatCompletion(
     config,
     chatRequest,
     sessionAffinity,
   );
   const response = createResponseEnvelope(body, chatCompletion);
-  const history = createStoredHistory(messages, chatCompletion);
+  const history = createStoredHistory(messages, chatCompletion, body.model);
 
   store.setResponse(response.id, response);
   store.setHistory(response.id, history);
 
-  if (body.stream === false) {
-    sendJson(res, 200, response);
-    return;
-  }
-
-  res.writeHead(200, {
-    "content-type": "text/event-stream; charset=utf-8",
-    "cache-control": "no-cache, no-transform",
-    connection: "keep-alive",
-  });
-  streamResponse(res, response);
+  sendJson(res, 200, response);
 }
 
 export async function handleRequest(

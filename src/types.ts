@@ -91,6 +91,8 @@ export interface AssistantMessage {
   role: "assistant";
   content: string;
   tool_calls?: ChatToolCall[];
+  reasoning?: unknown;
+  reasoning_content?: string | null;
 }
 
 export interface ToolMessage {
@@ -114,6 +116,10 @@ export interface ChatCompletionRequest {
   model: string;
   messages: ChatMessage[];
   stream: boolean;
+  stream_options?: {
+    include_usage?: boolean;
+    [key: string]: unknown;
+  };
   tools?: ChatCompletionTool[];
   tool_choice?:
     | "auto"
@@ -131,6 +137,11 @@ export interface ChatCompletionRequest {
   frequency_penalty?: number;
   presence_penalty?: number;
   stop?: string | string[];
+  chat_template_kwargs?: {
+    enable_thinking?: boolean;
+    clear_thinking?: boolean;
+    [key: string]: unknown;
+  };
 }
 
 export interface ChatCompletionUsage {
@@ -148,6 +159,7 @@ export interface ChatCompletionMessage {
   content?: string | null;
   tool_calls?: ChatToolCall[];
   reasoning?: unknown;
+  reasoning_content?: string | null;
 }
 
 export interface ChatCompletionChoice {
@@ -261,6 +273,11 @@ export interface ResponseRequestBody {
   presence_penalty?: number;
   stop?: string | string[];
   parallel_tool_calls?: boolean;
+  chat_template_kwargs?: {
+    enable_thinking?: boolean;
+    clear_thinking?: boolean;
+    [key: string]: unknown;
+  };
   previous_response_id?: string;
   store?: boolean;
   reasoning?: {
