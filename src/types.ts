@@ -140,6 +140,7 @@ export interface ChatCompletionRequest {
   chat_template_kwargs?: {
     enable_thinking?: boolean;
     clear_thinking?: boolean;
+    thinking?: unknown;
     [key: string]: unknown;
   };
 }
@@ -276,6 +277,7 @@ export interface ResponseRequestBody {
   chat_template_kwargs?: {
     enable_thinking?: boolean;
     clear_thinking?: boolean;
+    thinking?: unknown;
     [key: string]: unknown;
   };
   previous_response_id?: string;

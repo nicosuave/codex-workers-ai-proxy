@@ -31,8 +31,8 @@ import {
   applyKimiWorkarounds,
   getReasoningContent,
   isKimiModel,
+  kimiApiGeneration,
   sanitizeToolCalls,
-  stripReasoningContent,
 } from "./utils/kimi-compat.ts";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -407,9 +407,7 @@ export function buildChatCompletionRequest(
   chatRequest: ChatCompletionRequest;
   messages: ChatMessage[];
 } {
-  const messages = previousHistory
-    ? stripReasoningContent(structuredClone(previousHistory))
-    : [];
+  const messages = previousHistory ? structuredClone(previousHistory) : [];
 
   if (!previousHistory?.length && body.instructions) {
     messages.push({
@@ -586,7 +584,9 @@ export function createStoredHistory(
       assistantMessage.tool_calls = toolCalls;
     }
 
-    if (reasoningContent) {
+    if (reasoningContent && kimiApiGeneration(model) === "current") {
+      assistantMessage.reasoning = reasoningContent;
+    } else if (reasoningContent) {
       assistantMessage.reasoning_content = reasoningContent;
     }
 
@@ -1004,6 +1004,7 @@ export async function relayChatCompletionStream(
         choices?: Array<{
           delta?: {
             content?: string | null;
+            reasoning?: string | null;
             reasoning_content?: string | null;
             tool_calls?: Array<{
               index?: number;
@@ -1023,7 +1024,11 @@ export async function relayChatCompletionStream(
       for (const choice of payload.choices ?? []) {
         const delta = choice.delta ?? {};
 
-        if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0) {
+        const reasoningDelta = typeof delta.reasoning === "string"
+          ? delta.reasoning
+          : delta.reasoning_content;
+
+        if (typeof reasoningDelta === "string" && reasoningDelta.length > 0) {
           if (!relayState.emittedReasoningAdded) {
             relayState.emittedReasoningAdded = true;
             emitSequencedSse(res, sequence, {
@@ -1038,14 +1043,14 @@ export async function relayChatCompletionStream(
             });
           }
 
-          relayState.reasoningText += delta.reasoning_content;
+          relayState.reasoningText += reasoningDelta;
           emitSequencedSse(res, sequence, {
             type: "response.reasoning_text.delta",
             response_id: responseId,
             item_id: relayState.reasoningItemId,
             output_index: 0,
             content_index: 0,
-            delta: delta.reasoning_content,
+            delta: reasoningDelta,
           });
         }
 

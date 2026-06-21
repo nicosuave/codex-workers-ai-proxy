@@ -37,7 +37,7 @@ Then, in another terminal:
 curl -fsS http://127.0.0.1:4319/codex/model-catalog.json -o /tmp/codex-model-catalog.json
 
 codex \
-  -m @cf/moonshotai/kimi-k2.5 \
+  -m @cf/moonshotai/kimi-k2.7-code \
   -c 'model_provider="cloudflare_proxy"' \
   -c 'model_catalog_json="/tmp/codex-model-catalog.json"' \
   -c 'model_providers.cloudflare_proxy.name="Cloudflare Proxy"' \
@@ -112,7 +112,7 @@ codexcf_start() {
 
 codexcf() {
   local proxy_port="${CODEXCF_PROXY_PORT:-4319}"
-  local default_model="${CODEXCF_MODEL:-@cf/moonshotai/kimi-k2.5}"
+  local default_model="${CODEXCF_MODEL:-@cf/moonshotai/kimi-k2.7-code}"
   local proxy_dir="${CODEXCF_PROXY_DIR:-$HOME/codex-workers-ai-proxy}"
   local catalog_path="${CODEXCF_MODEL_CATALOG_PATH:-${TMPDIR:-/tmp}/codexcf-model-catalog.json}"
 
@@ -153,7 +153,7 @@ supports_websockets = false
 
 [profiles.kimi]
 model_provider = "cloudflare_proxy"
-model = "@cf/moonshotai/kimi-k2.5"
+model = "@cf/moonshotai/kimi-k2.7-code"
 model_catalog_json = "/tmp/codex-model-catalog.json"
 ```
 
@@ -170,7 +170,7 @@ codex -p kimi
 curl -fsS http://127.0.0.1:4319/codex/model-catalog.json -o /tmp/codex-model-catalog.json
 
 codex \
-  -m @cf/moonshotai/kimi-k2.5 \
+  -m @cf/moonshotai/kimi-k2.7-code \
   -c 'model_provider="cloudflare_proxy"' \
   -c 'model_catalog_json="/tmp/codex-model-catalog.json"' \
   -c 'model_providers.cloudflare_proxy.name="Cloudflare Proxy"' \
@@ -181,12 +181,12 @@ codex \
 
 ## Recommended Models
 
-Cloudflare Workers AI text generation models ranked by LiveCodeBench performance (as of April 2026):
-
-Cloudflare Workers AI text generation models ranked by LiveCodeBench performance (as of April 2026):
+Cloudflare Workers AI text generation models ranked by coding-agent fit:
 
 | Model                | [LiveCodeBench](https://livecodebench.github.io/) | [AA Index](https://artificialanalysis.ai/leaderboards/models) | Context | Comparable Claude | Comparable GPT | Cost (Sonnet 4.5=100%) |
 | -------------------- | :-----------------------------------------------: | :-----------------------------------------------------------: | :-----: | ----------------- | -------------- | :--------------------: |
+| `kimi-k2.7-code`     |                 Cloudflare coding model           |                               -                               |  262k   | Claude Sonnet 4.5 | GPT-5.2        |        **low**         |
+| `kimi-k2.6`          |                       newer Kimi                  |                               -                               |  262k   | Claude Sonnet 4.5 | GPT-5.2        |        **low**         |
 | `kimi-k2.5`          |                       ~85%                        |                              47                               |  256k   | Claude Sonnet 4.5 | GPT-5.2        |        **20%**         |
 | `gemma-4-26b-a4b-it` |                       ~77%                        |                              ~33                              |  256k   | Claude Sonnet 4   | GPT-5 mini     |        **2.5%**        |
 | `gpt-oss-120b`       |                       ~70%                        |                              ~37                              |  131k   | Claude Sonnet 3.7 | o4-mini        |        **7.5%**        |
@@ -248,7 +248,7 @@ curl -s $BASE_URL/v1/models | jq '.data[].id'
 curl -X POST $BASE_URL/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "@cf/moonshotai/kimi-k2.5",
+    "model": "@cf/moonshotai/kimi-k2.7-code",
     "messages": [{"role": "user", "content": "Hello!"}]
   }' | jq .
 ```
@@ -309,4 +309,4 @@ npm run dev:bun  # Dev mode (Bun)
 - Only exposes Workers AI text generation models.
 - `web_search` tools are only translated when `external_web_access=true`.
 - `Responses API` streaming is translated from Workers AI chat-completions SSE in real time.
-- Kimi thinking turns keep `reasoning_content` in proxy-side history for the next turn and stream live reasoning deltas to Codex when available.
+- Kimi thinking turns keep reasoning in proxy-side history for the next turn and stream live reasoning deltas to Codex when available. K2.5 uses `enable_thinking`/`reasoning_content`; K2.6 and K2.7 use `thinking`/`reasoning`, with fallback handling for Cloudflare responses that still emit `reasoning_content`.

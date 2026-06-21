@@ -1,36 +1,73 @@
 import type { ChatCompletionRequest, ChatMessage, ChatCompletionTool } from "../types.ts";
 
 /**
- * Kimi K2.5 compatibility utilities
+ * Kimi compatibility utilities
  * 
- * Known issues with Kimi K2.5:
+ * Known issues with Kimi K2.x:
  * 1. thinking/reasoning + tool call + multi-turn context resend combination causes hangs
- * 2. reasoning_content must be preserved across turns
+ * 2. reasoning must be preserved across turns
  * 3. tool calls during thinking can break parser
  * 4. Empty object schema tools can cause malformed tool calls
  * 
  * Workarounds:
- * - Preserve reasoning_content when thinking is enabled
+ * - Preserve reasoning when thinking is enabled
  * - Normalize chat_template_kwargs for multi-turn thinking
  * - Ensure tool schemas have at least one property
- * - Handle reasoning_content in message history
+ * - Handle both K2.5 reasoning_content and K2.6+ reasoning fields
  */
 
-const KIMI_MODELS = new Set([
+type KimiApiGeneration = "legacy" | "current";
+
+const KIMI_LEGACY_MODELS = new Set([
   "@cf/moonshotai/kimi-k2.5",
+]);
+
+const KIMI_CURRENT_MODELS = new Set([
+  "@cf/moonshotai/kimi-k2.6",
+  "@cf/moonshotai/kimi-k2.7-code",
 ]);
 
 /**
  * Check if the model is a Kimi model that needs special handling
  */
 export function isKimiModel(model: string): boolean {
-  return KIMI_MODELS.has(model);
+  return kimiApiGeneration(model) !== null;
+}
+
+export function kimiApiGeneration(model: string): KimiApiGeneration | null {
+  if (KIMI_LEGACY_MODELS.has(model)) {
+    return "legacy";
+  }
+
+  if (KIMI_CURRENT_MODELS.has(model)) {
+    return "current";
+  }
+
+  return null;
 }
 
 export function isKimiThinkingEnabled(
   request: Pick<ChatCompletionRequest, "chat_template_kwargs" | "model">,
 ): boolean {
-  return isKimiModel(request.model) && request.chat_template_kwargs?.enable_thinking !== false;
+  const generation = kimiApiGeneration(request.model);
+  if (!generation) {
+    return false;
+  }
+
+  const kwargs = request.chat_template_kwargs;
+  if (generation === "legacy") {
+    return kwargs?.enable_thinking !== false;
+  }
+
+  if (kwargs && "thinking" in kwargs) {
+    return !isDisabledThinkingValue(kwargs.thinking);
+  }
+
+  if (kwargs && "enable_thinking" in kwargs) {
+    return kwargs.enable_thinking !== false;
+  }
+
+  return true;
 }
 
 /**
@@ -41,26 +78,43 @@ export function isKimiThinkingEnabled(
 export function applyKimiWorkarounds(
   request: ChatCompletionRequest,
 ): ChatCompletionRequest {
-  if (!isKimiModel(request.model)) {
-    return request;
+  const generation = kimiApiGeneration(request.model);
+  if (!generation) {
+    return {
+      ...request,
+      messages: stripReasoningContent(request.messages),
+    };
   }
 
+  const thinkingEnabled = isKimiThinkingEnabled(request);
   const patched: ChatCompletionRequest = {
     ...request,
     messages: patchAssistantMessages(
       request.messages,
-      request.chat_template_kwargs?.enable_thinking !== false,
+      thinkingEnabled,
+      generation,
     ),
   };
-  const thinkingEnabled = isKimiThinkingEnabled(patched);
 
-  patched.chat_template_kwargs = {
-    ...(patched.chat_template_kwargs || {}),
-    enable_thinking: thinkingEnabled,
-  };
+  if (generation === "legacy") {
+    patched.chat_template_kwargs = {
+      ...(patched.chat_template_kwargs || {}),
+      enable_thinking: thinkingEnabled,
+    };
 
-  if (thinkingEnabled && patched.chat_template_kwargs.clear_thinking === undefined) {
-    patched.chat_template_kwargs.clear_thinking = false;
+    if (thinkingEnabled && patched.chat_template_kwargs.clear_thinking === undefined) {
+      patched.chat_template_kwargs.clear_thinking = false;
+    }
+  } else {
+    const {
+      enable_thinking: _enableThinking,
+      clear_thinking: _clearThinking,
+      ...kwargs
+    } = patched.chat_template_kwargs || {};
+    patched.chat_template_kwargs = {
+      ...kwargs,
+      thinking: kwargs.thinking ?? thinkingEnabled,
+    };
   }
 
   // Ensure tool schemas have at least one property to avoid empty object issues
@@ -77,11 +131,11 @@ export function applyKimiWorkarounds(
  */
 function patchToolSchema(tool: ChatCompletionTool): ChatCompletionTool {
   const parameters = tool.function.parameters || {};
-  
+
   // If properties is empty or undefined, add a dummy property
   const properties = parameters.properties || {};
   const hasProperties = Object.keys(properties).length > 0;
-  
+
   if (!hasProperties) {
     return {
       ...tool,
@@ -126,39 +180,70 @@ export function stripReasoningContent(messages: ChatMessage[]): ChatMessage[] {
       return message;
     }
 
-    const { reasoning, ...rest } = message as ChatMessage & { reasoning?: unknown };
+    const { reasoning, reasoning_content, ...rest } = message as ChatMessage & {
+      reasoning?: unknown;
+      reasoning_content?: string | null;
+    };
     return rest as ChatMessage;
   });
 }
 
 function patchAssistantMessages(
   messages: ChatMessage[],
-  preserveReasoningContent: boolean,
+  preserveReasoning: boolean,
+  generation: KimiApiGeneration,
 ): ChatMessage[] {
-  return stripReasoningContent(messages).map((message) => {
+  return messages.map((message) => {
     if (message.role !== "assistant") {
       return message;
     }
 
     const assistantMessage = message as ChatMessage & {
+      reasoning?: unknown;
       reasoning_content?: string | null;
     };
+    const { reasoning, reasoning_content, ...rest } = assistantMessage;
 
-    if (preserveReasoningContent) {
-      return assistantMessage;
+    if (!preserveReasoning) {
+      return rest as ChatMessage;
     }
 
-    const { reasoning_content, ...rest } = assistantMessage;
-    return rest as ChatMessage;
+    const reasoningText = getReasoningContent(assistantMessage);
+    if (!reasoningText) {
+      return rest as ChatMessage;
+    }
+
+    return {
+      ...rest,
+      [generation === "legacy" ? "reasoning_content" : "reasoning"]: reasoningText,
+    } as ChatMessage;
   });
 }
 
 export function getReasoningContent(
-  message: { reasoning_content?: unknown } | undefined,
+  message: { reasoning?: unknown; reasoning_content?: unknown } | undefined,
 ): string | null {
-  return typeof message?.reasoning_content === "string"
-    ? message.reasoning_content
-    : null;
+  if (typeof message?.reasoning === "string") {
+    return message.reasoning;
+  }
+
+  if (typeof message?.reasoning_content === "string") {
+    return message.reasoning_content;
+  }
+
+  return null;
+}
+
+function isDisabledThinkingValue(value: unknown): boolean {
+  if (value === false) {
+    return true;
+  }
+
+  if (typeof value !== "string") {
+    return false;
+  }
+
+  return ["disabled", "false", "none", "off"].includes(value.toLowerCase());
 }
 
 /**

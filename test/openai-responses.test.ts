@@ -145,6 +145,84 @@ test("buildChatCompletionRequest preserves Kimi reasoning_content across turns",
   assert.equal(assistantMessage.reasoning_content, "step by step hidden reasoning");
 });
 
+test("buildChatCompletionRequest uses Kimi K2.7 thinking and reasoning fields", () => {
+  const { chatRequest } = buildChatCompletionRequest(
+    {
+      model: "@cf/moonshotai/kimi-k2.7-code",
+      input: "continue",
+      tools: [
+        {
+          type: "function",
+          name: "noop",
+          description: "No args",
+          parameters: {
+            type: "object",
+            properties: {},
+          },
+        },
+      ],
+    },
+    [
+      { role: "user", content: "solve this" },
+      {
+        role: "assistant",
+        content: "",
+        reasoning: "step by step hidden reasoning",
+      },
+    ],
+  );
+
+  const assistantMessage = chatRequest.messages[1] as {
+    role: string;
+    reasoning?: string | null;
+    reasoning_content?: string | null;
+  };
+  assert.equal(chatRequest.chat_template_kwargs?.thinking, true);
+  assert.equal("enable_thinking" in (chatRequest.chat_template_kwargs ?? {}), false);
+  assert.equal("clear_thinking" in (chatRequest.chat_template_kwargs ?? {}), false);
+  assert.equal(assistantMessage.role, "assistant");
+  assert.equal(assistantMessage.reasoning, "step by step hidden reasoning");
+  assert.equal("reasoning_content" in assistantMessage, false);
+  assert.deepEqual(chatRequest.tools?.[0]?.function.parameters, {
+    type: "object",
+    properties: {
+      _dummy: { type: "null", description: "No parameters required" },
+    },
+    additionalProperties: false,
+  });
+});
+
+test("buildChatCompletionRequest strips Kimi K2.7 reasoning when thinking disabled", () => {
+  const { chatRequest } = buildChatCompletionRequest(
+    {
+      model: "@cf/moonshotai/kimi-k2.7-code",
+      chat_template_kwargs: {
+        enable_thinking: false,
+      },
+      input: "continue",
+    },
+    [
+      { role: "user", content: "solve this" },
+      {
+        role: "assistant",
+        content: "",
+        reasoning: "current hidden reasoning",
+        reasoning_content: "legacy hidden reasoning",
+      },
+    ],
+  );
+
+  const assistantMessage = chatRequest.messages[1] as {
+    role: string;
+    reasoning?: string | null;
+    reasoning_content?: string | null;
+  };
+  assert.equal(chatRequest.chat_template_kwargs?.thinking, false);
+  assert.equal("enable_thinking" in (chatRequest.chat_template_kwargs ?? {}), false);
+  assert.equal("reasoning" in assistantMessage, false);
+  assert.equal("reasoning_content" in assistantMessage, false);
+});
+
 test("buildChatCompletionRequest strips Kimi reasoning_content when thinking disabled", () => {
   const { chatRequest } = buildChatCompletionRequest(
     {
@@ -331,6 +409,33 @@ test("createStoredHistory preserves Kimi reasoning_content for next turn", () =>
   );
 });
 
+test("createStoredHistory stores Kimi K2.7 reasoning for next turn", () => {
+  const history = createStoredHistory(
+    [{ role: "user", content: "hi" }],
+    {
+      choices: [
+        {
+          message: {
+            content: "done",
+            reasoning: "current hidden chain",
+          },
+        },
+      ],
+    },
+    "@cf/moonshotai/kimi-k2.7-code",
+  );
+
+  assert.equal(history[1]?.role, "assistant");
+  assert.equal(
+    (history[1] as { reasoning?: string | null }).reasoning,
+    "current hidden chain",
+  );
+  assert.equal(
+    "reasoning_content" in (history[1] as { reasoning_content?: string | null }),
+    false,
+  );
+});
+
 test("streamResponse emits Codex-compatible lifecycle events", () => {
   const chunks: string[] = [];
   const res = {
@@ -467,6 +572,51 @@ test("relayChatCompletionStream forwards live reasoning and text deltas", async 
   assert.equal(result.response.usage.total_tokens, 5);
   assert.equal(
     (result.history[1] as { reasoning_content?: string | null }).reasoning_content,
+    "plan next",
+  );
+  assert.equal(result.response.output_text, "done");
+  assert.equal(chunks.at(-2), "data: [DONE]\n\n");
+  assert.equal(chunks.at(-1), "__END__");
+});
+
+test("relayChatCompletionStream accepts Kimi K2.7 reasoning deltas", async () => {
+  const chunks: string[] = [];
+  const res = {
+    write(value: string) {
+      chunks.push(value);
+    },
+    end() {
+      chunks.push("__END__");
+    },
+  };
+
+  const result = await relayChatCompletionStream(
+    res,
+    {
+      model: "@cf/moonshotai/kimi-k2.7-code",
+      stream: true,
+      tools: [],
+    },
+    [{ role: "user", content: "hi" }],
+    streamFromStrings([
+      'data: {"choices":[{"delta":{"reasoning":"plan "}}]}\n\n',
+      'data: {"choices":[{"delta":{"reasoning":"next"}}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"done"}}]}\n\n',
+      'data: {"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n',
+      "data: [DONE]\n\n",
+    ]),
+  );
+
+  const events = chunks
+    .filter((chunk) => chunk.startsWith("data: {"))
+    .map((chunk) => JSON.parse(chunk.slice(6)) as { type: string });
+
+  assert.equal(
+    events.filter((event) => event.type === "response.reasoning_text.delta").length,
+    2,
+  );
+  assert.equal(
+    (result.history[1] as { reasoning?: string | null }).reasoning,
     "plan next",
   );
   assert.equal(result.response.output_text, "done");

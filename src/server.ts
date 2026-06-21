@@ -20,7 +20,7 @@ import {
   streamResponse,
 } from "./openai-responses.ts";
 import { MemoryStore } from "./store.ts";
-import { applyKimiWorkarounds, stripReasoningContent } from "./utils/kimi-compat.ts";
+import { applyKimiWorkarounds } from "./utils/kimi-compat.ts";
 import type {
   ChatMessage,
   ChatCompletionRequest,
@@ -197,7 +197,7 @@ async function handleChatCompletions(
   await assertTextGenerationModel(body.model);
   const patchedBody = applyKimiWorkarounds({
     ...body,
-    messages: stripReasoningContent(body.messages ?? []),
+    messages: body.messages ?? [],
   });
   const sessionAffinity = buildSessionAffinity(req.headers, body);
   const payload = await createChatCompletion(config, patchedBody, sessionAffinity);

@@ -55,15 +55,23 @@ function getNumericProperty(
 
 function compareModels(left: CloudflareModelRecord, right: CloudflareModelRecord): number {
   const preferred = (model: CloudflareModelRecord): number => {
-    if (model.name === "@cf/moonshotai/kimi-k2.5") {
+    if (model.name === "@cf/moonshotai/kimi-k2.7-code") {
       return 0;
     }
 
-    if (model.name === "@cf/openai/gpt-oss-120b") {
+    if (model.name === "@cf/moonshotai/kimi-k2.6") {
       return 1;
     }
 
-    return 2;
+    if (model.name === "@cf/moonshotai/kimi-k2.5") {
+      return 2;
+    }
+
+    if (model.name === "@cf/openai/gpt-oss-120b") {
+      return 3;
+    }
+
+    return 4;
   };
 
   const preferredOrder = preferred(left) - preferred(right);
