@@ -15,6 +15,7 @@ export interface Config {
   modelSearchTask: string;
   modelSearchHideExperimental: boolean;
   maxModelSearchPages: number;
+  validateModels: boolean;
 }
 
 export interface ErrorPayload {

@@ -1,7 +1,10 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { fileURLToPath } from "node:url";
 
-import { getCodexModelCatalog } from "./catalog.ts";
+import {
+  createFallbackCodexModelCatalog,
+  getCodexModelCatalog,
+} from "./catalog.ts";
 import {
   createChatCompletion,
   createChatCompletionStream,
@@ -71,8 +74,18 @@ function notFound(res: ServerResponse): void {
   });
 }
 
-function sendError(res: ServerResponse, error: unknown): void {
+function sendError(req: IncomingMessage, res: ServerResponse, error: unknown): void {
   if (error instanceof HttpError) {
+    console.error(
+      "upstream request failed",
+      JSON.stringify({
+        method: req.method,
+        path: req.url,
+        statusCode: error.statusCode,
+        message: error.message,
+        details: error.payload ?? null,
+      }),
+    );
     sendJson(res, error.statusCode, {
       error: {
         message: error.message,
@@ -84,6 +97,14 @@ function sendError(res: ServerResponse, error: unknown): void {
 
   const message =
     error instanceof Error ? error.message : "Unexpected proxy failure";
+  console.error(
+    "proxy request failed",
+    JSON.stringify({
+      method: req.method,
+      path: req.url,
+      message,
+    }),
+  );
   sendJson(res, 500, {
     error: {
       message,
@@ -96,6 +117,32 @@ async function handleHealth(_req: IncomingMessage, res: ServerResponse): Promise
   sendJson(res, 200, {
     status: "ok",
     name: "codex-workers-ai-proxy",
+  });
+}
+
+async function handleUpstreamHealth(
+  _req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+): Promise<void> {
+  const modelName =
+    url.searchParams.get("model") ||
+    process.env.CODEXCF_HEALTH_MODEL ||
+    "@cf/moonshotai/kimi-k2.7-code";
+  const model = await findModelByName(modelName);
+
+  if (!model) {
+    throw new HttpError(`Unknown Workers AI model: ${modelName}`, 404, {
+      model: modelName,
+    });
+  }
+
+  sendJson(res, 200, {
+    status: "ok",
+    name: "codex-workers-ai-proxy",
+    upstream: "cloudflare-workers-ai",
+    model: model.name,
+    task: model.task?.name ?? null,
   });
 }
 
@@ -129,6 +176,10 @@ async function findModelByName(modelName: string): Promise<CloudflareModelRecord
 }
 
 async function assertTextGenerationModel(modelName: string): Promise<void> {
+  if (!config.validateModels) {
+    return;
+  }
+
   const model = await findModelByName(modelName);
 
   if (!model) {
@@ -160,12 +211,30 @@ async function handleModels(
     url.searchParams.get("hide_experimental") ??
     String(config.modelSearchHideExperimental);
   const search = url.searchParams.get("search") || "";
-  const models = await listModels(config, {
-    task: TEXT_GENERATION_TASK,
-    search,
-    hide_experimental: hideExperimental,
-  });
-  sendJson(res, 200, createModelsList(models));
+  try {
+    const models = await listModels(config, {
+      task: TEXT_GENERATION_TASK,
+      search,
+      hide_experimental: hideExperimental,
+    });
+    sendJson(res, 200, createModelsList(models));
+  } catch (error) {
+    const fallbackModels = createFallbackCodexModelCatalog()
+      .models
+      .filter((model) => !search || model.slug.includes(search))
+      .map((model) => ({
+        name: model.slug,
+        description: model.description,
+        task: { name: TEXT_GENERATION_TASK },
+      }));
+
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(
+      "failed to refresh Cloudflare model list; using static fallback",
+      message,
+    );
+    sendJson(res, 200, createModelsList(fallbackModels));
+  }
 }
 
 async function handleCodexModelCatalog(
@@ -280,6 +349,11 @@ export async function handleRequest(
       return;
     }
 
+    if (req.method === "GET" && url.pathname === "/health/upstream") {
+      await handleUpstreamHealth(req, res, url);
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/") {
       await handleHealth(req, res);
       return;
@@ -313,7 +387,7 @@ export async function handleRequest(
 
     notFound(res);
   } catch (error) {
-    sendError(res, error);
+    sendError(req, res, error);
   }
 }
 

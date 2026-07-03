@@ -11,6 +11,35 @@ import type {
 const TEXT_GENERATION_TASK = "Text Generation";
 const DEFAULT_TRUNCATION_LIMIT = 10_000;
 const DEFAULT_EFFECTIVE_CONTEXT_WINDOW_PERCENT = 95;
+const FALLBACK_MODELS: CloudflareModelRecord[] = [
+  {
+    name: "@cf/moonshotai/kimi-k2.7-code",
+    description: "Kimi coding model",
+    properties: [
+      { property_id: "context_window", value: 262_144 },
+      { property_id: "function_calling", value: true },
+    ],
+    task: { name: TEXT_GENERATION_TASK },
+  },
+  {
+    name: "@cf/zai-org/glm-5.2",
+    description: "GLM 5.2",
+    properties: [
+      { property_id: "context_window", value: 262_144 },
+      { property_id: "function_calling", value: true },
+    ],
+    task: { name: TEXT_GENERATION_TASK },
+  },
+  {
+    name: "@cf/openai/gpt-oss-120b",
+    description: "OpenAI GPT OSS 120B",
+    properties: [
+      { property_id: "context_window", value: 131_072 },
+      { property_id: "function_calling", value: true },
+    ],
+    task: { name: TEXT_GENERATION_TASK },
+  },
+];
 const GENERIC_CODEX_BASE_INSTRUCTIONS = `You are Codex, a coding agent running through a Cloudflare Workers AI compatibility proxy. You and the user share the same workspace and collaborate to complete engineering tasks.
 
 Communicate concisely and concretely. Before substantial work, explain the next step in one or two sentences. Prefer practical solutions, preserve user changes, and do not revert work you did not make.
@@ -152,13 +181,17 @@ export function createCodexModelCatalog(
   };
 }
 
+export function createFallbackCodexModelCatalog(): CodexModelsResponse {
+  return createCodexModelCatalog(FALLBACK_MODELS);
+}
+
 export async function getCodexModelCatalog(config: Config): Promise<CodexModelsResponse> {
   if (cachedCatalog) {
     return cachedCatalog;
   }
 
   if (!catalogPromise) {
-    catalogPromise = (async () => {
+    const refreshPromise = (async () => {
       const models = await listModels(config, {
         task: TEXT_GENERATION_TASK,
         hide_experimental: String(config.modelSearchHideExperimental),
@@ -166,9 +199,20 @@ export async function getCodexModelCatalog(config: Config): Promise<CodexModelsR
       const catalog = createCodexModelCatalog(models);
       cachedCatalog = catalog;
       return catalog;
-    })();
+    })().catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(
+        "failed to refresh Cloudflare model catalog; using static fallback",
+        message,
+      );
+      const catalog = createFallbackCodexModelCatalog();
+      cachedCatalog = catalog;
+      return catalog;
+    });
 
-    void catalogPromise.finally(() => {
+    catalogPromise = refreshPromise;
+
+    void refreshPromise.finally(() => {
       catalogPromise = null;
     });
   }

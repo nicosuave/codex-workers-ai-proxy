@@ -80,5 +80,6 @@ export function loadConfig(): Config {
       process.env.MAX_MODEL_SEARCH_PAGES,
       DEFAULT_MAX_MODEL_SEARCH_PAGES,
     ),
+    validateModels: asBoolean(process.env.VALIDATE_MODELS, false),
   };
 }

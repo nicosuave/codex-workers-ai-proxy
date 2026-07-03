@@ -1,0 +1,143 @@
+#!/usr/bin/env zsh
+set -euo pipefail
+setopt localoptions nobgnice
+
+script_name="${0:t}"
+case "$script_name" in
+  kodex)
+    model="@cf/moonshotai/kimi-k2.7-code"
+    ;;
+  zodex)
+    model="@cf/zai-org/glm-5.2"
+    ;;
+  *)
+    if [[ $# -lt 1 ]]; then
+      echo "usage: $script_name <workers-ai-model> [codex args...]" >&2
+      exit 2
+    fi
+    model="$1"
+    shift
+    ;;
+esac
+
+proxy_port="${CODEXCF_PROXY_PORT:-4319}"
+proxy_dir="${CODEXCF_PROXY_DIR:-$HOME/Code/codex-workers-ai-proxy}"
+proxy_log="${CODEXCF_PROXY_LOG:-$HOME/.codex-workers-ai-proxy.log}"
+proxy_pid_file="${CODEXCF_PROXY_PID_FILE:-$HOME/.codex-workers-ai-proxy.pid}"
+catalog_path="${CODEXCF_MODEL_CATALOG_PATH:-${TMPDIR:-/tmp}/codexcf-model-catalog.json}"
+health_url="http://127.0.0.1:${proxy_port}/health"
+upstream_health_url="http://127.0.0.1:${proxy_port}/health/upstream?model=${CODEXCF_HEALTH_MODEL:-@cf/moonshotai/kimi-k2.7-code}"
+upstream_health_body="${TMPDIR:-/tmp}/codexcf-upstream-health.json"
+
+stop_proxy_on_port() {
+  if [[ -f "$proxy_pid_file" ]]; then
+    kill "$(cat "$proxy_pid_file")" 2>/dev/null || true
+    rm -f "$proxy_pid_file"
+  fi
+
+  if command -v lsof >/dev/null 2>&1; then
+    local existing_pid
+    existing_pid=$(lsof -tiTCP:"$proxy_port" -sTCP:LISTEN 2>/dev/null | head -n 1)
+    [[ -n "$existing_pid" ]] && kill "$existing_pid" 2>/dev/null || true
+  fi
+}
+
+start_proxy() {
+  local cloudflare_account_id="${CLOUDFLARE_ACCOUNT_ID:-${CODEXCF_CLOUDFLARE_ACCOUNT_ID:-}}"
+  local cloudflare_api_token="${CLOUDFLARE_API_TOKEN:-${CODEXCF_CLOUDFLARE_API_TOKEN:-}}"
+
+  if curl -fsS "$health_url" >/dev/null 2>&1; then
+    local upstream_status
+    upstream_status=$(curl -sS -o "$upstream_health_body" -w "%{http_code}" "$upstream_health_url" 2>/dev/null)
+    if [[ "$upstream_status" == "200" ]]; then
+      echo "Cloudflare Codex proxy already running on port $proxy_port"
+      return 0
+    fi
+
+    if [[ "$upstream_status" == "429" ]]; then
+      echo "Cloudflare model metadata health check is rate-limited; continuing with cached/static catalog." >&2
+      return 0
+    fi
+
+    echo "Cloudflare Codex proxy is running but upstream auth/model check failed; restarting it." >&2
+    [[ -s "$upstream_health_body" ]] && sed -n '1p' "$upstream_health_body" >&2
+    stop_proxy_on_port
+    sleep 0.5
+  fi
+
+  if [[ ! -d "$proxy_dir" ]]; then
+    echo "Cloudflare Codex proxy checkout not found: $proxy_dir" >&2
+    return 1
+  fi
+
+  if [[ -z "$cloudflare_api_token" && -f "$HOME/Library/Preferences/.wrangler/config/default.toml" ]]; then
+    cloudflare_api_token=$(sed -n 's/^oauth_token = "\(.*\)"/\1/p' "$HOME/Library/Preferences/.wrangler/config/default.toml")
+  fi
+
+  if [[ -z "$cloudflare_account_id" && -n "$cloudflare_api_token" ]] && command -v jq >/dev/null 2>&1; then
+    cloudflare_account_id=$(curl -fsS "https://api.cloudflare.com/client/v4/accounts" \
+      -H "Authorization: Bearer $cloudflare_api_token" \
+      2>/dev/null | jq -r '.result[0].id // empty')
+  fi
+
+  if [[ -z "$cloudflare_account_id" || -z "$cloudflare_api_token" ]]; then
+    echo "Set CLOUDFLARE_ACCOUNT_ID or CODEXCF_CLOUDFLARE_ACCOUNT_ID. CLOUDFLARE_API_TOKEN can be set explicitly, or read from Wrangler OAuth if available." >&2
+    return 1
+  fi
+
+  (
+    cd "$proxy_dir" || exit 1
+    CLOUDFLARE_ACCOUNT_ID="$cloudflare_account_id" CLOUDFLARE_API_TOKEN="$cloudflare_api_token" PORT="$proxy_port" /usr/bin/nohup npm start >> "$proxy_log" 2>&1 &
+    echo $! > "$proxy_pid_file"
+  )
+
+  for _ in {1..30}; do
+    if curl -fsS "$health_url" >/dev/null 2>&1; then
+      local upstream_status
+      upstream_status=$(curl -sS -o "$upstream_health_body" -w "%{http_code}" "$upstream_health_url" 2>/dev/null)
+      if [[ "$upstream_status" == "200" ]]; then
+        echo "Cloudflare Codex proxy started on port $proxy_port. Log: $proxy_log"
+        return 0
+      fi
+
+      if [[ "$upstream_status" == "429" ]]; then
+        echo "Cloudflare Codex proxy started; metadata health check is rate-limited, continuing with cached/static catalog. Log: $proxy_log" >&2
+        return 0
+      fi
+
+      echo "Cloudflare Codex proxy started, but Cloudflare upstream auth/model check failed. Log: $proxy_log" >&2
+      [[ -s "$upstream_health_body" ]] && sed -n '1p' "$upstream_health_body" >&2
+      return 1
+    fi
+    sleep 0.2
+  done
+
+  echo "Cloudflare Codex proxy did not become healthy. Log: $proxy_log" >&2
+  return 1
+}
+
+start_proxy
+
+curl -fsS "http://127.0.0.1:${proxy_port}/codex/model-catalog.json" -o "$catalog_path" 2>/dev/null || {
+  echo "Failed to refresh Codex Cloudflare model catalog" >&2
+  exit 1
+}
+
+exec codex \
+  -m "$model" \
+  -c 'model_provider="cloudflare_proxy"' \
+  -c "model_catalog_json=\"$catalog_path\"" \
+  -c 'model_providers.cloudflare_proxy.name="Cloudflare Workers AI Proxy"' \
+  -c "model_providers.cloudflare_proxy.base_url=\"http://127.0.0.1:${proxy_port}/v1\"" \
+  -c 'model_providers.cloudflare_proxy.wire_api="responses"' \
+  -c 'model_providers.cloudflare_proxy.supports_websockets=false' \
+  -c 'mcp_servers={}' \
+  -c 'web_search="disabled"' \
+  -c 'features.apps=false' \
+  -c 'features.plugins=false' \
+  -c 'features.tool_suggest=false' \
+  -c 'features.multi_agent=false' \
+  -c 'features.shell_snapshot=false' \
+  -c 'features.hooks=false' \
+  -c 'features.prevent_idle_sleep=false' \
+  "$@"

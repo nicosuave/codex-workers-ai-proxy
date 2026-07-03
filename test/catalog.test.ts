@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createCodexModelCatalog } from "../src/catalog.ts";
+import {
+  createCodexModelCatalog,
+  createFallbackCodexModelCatalog,
+} from "../src/catalog.ts";
 
 test("createCodexModelCatalog emits Codex-compatible picker entries", () => {
   const catalog = createCodexModelCatalog([
@@ -46,4 +49,12 @@ test("createCodexModelCatalog emits Codex-compatible picker entries", () => {
   assert.equal(catalog.models[0]?.default_reasoning_level, undefined);
   assert.equal(catalog.models[1]?.slug, "@cf/moonshotai/kimi-k2.5");
   assert.equal(catalog.models[2]?.slug, "@cf/openai/gpt-oss-120b");
+});
+
+test("createFallbackCodexModelCatalog includes wrapper models", () => {
+  const catalog = createFallbackCodexModelCatalog();
+  const slugs = catalog.models.map((model) => model.slug);
+
+  assert.ok(slugs.includes("@cf/moonshotai/kimi-k2.7-code"));
+  assert.ok(slugs.includes("@cf/zai-org/glm-5.2"));
 });
