@@ -8,7 +8,7 @@ Local TypeScript proxy that lets [Codex CLI](https://github.com/openai/codex) ta
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Usage with Codex](#usage-with-codex)
-  - [Shell wrapper (Recommended)](#1-shell-wrapper-recommended)
+  - [Installed launchers (Recommended)](#1-installed-launchers-recommended)
   - [config.toml profile](#2-configtoml-profile)
   - [Inline override](#3-inline-override)
 - [Recommended Models](#recommended-models)
@@ -34,16 +34,11 @@ npm start
 Then, in another terminal:
 
 ```bash
-curl -fsS http://127.0.0.1:4319/codex/model-catalog.json -o /tmp/codex-model-catalog.json
+ln -sf "$PWD/bin/codexcf-launch" ~/.bun/bin/kodex
+ln -sf "$PWD/bin/codexcf-launch" ~/.bun/bin/zodex
 
-codex \
-  -m @cf/moonshotai/kimi-k2.7-code \
-  -c 'model_provider="cloudflare_proxy"' \
-  -c 'model_catalog_json="/tmp/codex-model-catalog.json"' \
-  -c 'model_providers.cloudflare_proxy.name="Cloudflare Proxy"' \
-  -c 'model_providers.cloudflare_proxy.base_url="http://127.0.0.1:4319/v1"' \
-  -c 'model_providers.cloudflare_proxy.wire_api="responses"' \
-  -c 'model_providers.cloudflare_proxy.supports_websockets=false'
+kodex "Hello from Kimi"
+zodex "Hello from GLM"
 ```
 
 That's it. For a more ergonomic setup, see [Usage with Codex](#usage-with-codex).
@@ -74,6 +69,15 @@ CLOUDFLARE_ACCOUNT_ID=<your-account-id>
 CLOUDFLARE_API_TOKEN=<your-api-token>
 ```
 
+Optional settings:
+
+```env
+PORT=4319
+VALIDATE_MODELS=false
+```
+
+`VALIDATE_MODELS=false` is the default. Cloudflare still validates the model on the actual completion request, but the proxy skips a separate metadata lookup before every request so metadata rate limits do not block normal Codex runs.
+
 Start the server:
 
 ```bash
@@ -85,59 +89,33 @@ Default address: `http://127.0.0.1:4319`
 
 ## Usage with Codex
 
-### 1. Shell wrapper (Recommended)
+### 1. Installed launchers (Recommended)
 
-Add both functions to `~/.bashrc` or `~/.zshrc`:
+Install the checked-in launcher under command names that select the model:
 
 ```bash
-codexcf_start() {
-  local proxy_dir="${1:-$(pwd)}"
-  local proxy_port="${CODEXCF_PROXY_PORT:-4319}"
-  local proxy_log="${CODEXCF_PROXY_LOG:-$HOME/.codex-workers-ai-proxy.log}"
-  local proxy_pid_file="${CODEXCF_PROXY_PID_FILE:-$HOME/.codex-workers-ai-proxy.pid}"
-
-  if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$proxy_port" -sTCP:LISTEN >/dev/null 2>&1; then
-    echo "Proxy already running on port $proxy_port"
-    return 0
-  fi
-
-  (
-    cd "$proxy_dir" || exit 1
-    nohup npm start >> "$proxy_log" 2>&1 &
-    echo $! > "$proxy_pid_file"
-  )
-
-  echo "Proxy started. Log: $proxy_log"
-}
-
-codexcf() {
-  local proxy_port="${CODEXCF_PROXY_PORT:-4319}"
-  local default_model="${CODEXCF_MODEL:-@cf/moonshotai/kimi-k2.7-code}"
-  local proxy_dir="${CODEXCF_PROXY_DIR:-$HOME/codex-workers-ai-proxy}"
-  local catalog_path="${CODEXCF_MODEL_CATALOG_PATH:-${TMPDIR:-/tmp}/codexcf-model-catalog.json}"
-
-  codexcf_start "$proxy_dir"
-
-  curl -fsS "http://127.0.0.1:${proxy_port}/codex/model-catalog.json" -o "$catalog_path" 2>/dev/null
-
-  codex \
-    -m "$default_model" \
-    -c 'model_provider="cloudflare_proxy"' \
-    -c "model_catalog_json=\"$catalog_path\"" \
-    -c 'model_providers.cloudflare_proxy.name="Cloudflare Proxy"' \
-    -c "model_providers.cloudflare_proxy.base_url=\"http://127.0.0.1:${proxy_port}/v1\"" \
-    -c 'model_providers.cloudflare_proxy.wire_api="responses"' \
-    -c 'model_providers.cloudflare_proxy.supports_websockets=false' \
-    "$@"
-}
+ln -sf /path/to/codex-workers-ai-proxy/bin/codexcf-launch ~/.bun/bin/kodex
+ln -sf /path/to/codex-workers-ai-proxy/bin/codexcf-launch ~/.bun/bin/zodex
 ```
 
-Then:
+Make sure `~/.bun/bin` is on `PATH`, then run:
 
 ```bash
-source ~/.zshrc
-codexcf "Hello, how are you?"
-codexcf -m @cf/openai/gpt-oss-120b "Explain quantum computing"
+kodex "Implement the failing test"
+zodex "Review this diff"
+```
+
+`kodex` uses `@cf/moonshotai/kimi-k2.7-code`. `zodex` uses `@cf/zai-org/glm-5.2`.
+
+The launcher starts the proxy on demand, refreshes the Codex model catalog, and passes the required Codex provider overrides. It also checks `/health/upstream` so stale local daemons with bad Cloudflare auth are restarted instead of silently reused. If the Cloudflare model metadata endpoint returns `429`, the launcher continues with the cached/static catalog because the actual completion endpoint can still work.
+
+Useful overrides:
+
+```bash
+CODEXCF_PROXY_DIR="$HOME/Code/codex-workers-ai-proxy"
+CODEXCF_PROXY_PORT=4319
+CODEXCF_MODEL_CATALOG_PATH=/tmp/codexcf-model-catalog.json
+CODEXCF_HEALTH_MODEL=@cf/moonshotai/kimi-k2.7-code
 ```
 
 ### 2. config.toml profile
@@ -220,18 +198,19 @@ tail -n 100 ~/.codex-workers-ai-proxy.log       # Recent lines
 grep "ERROR" ~/.codex-workers-ai-proxy.log      # Search errors
 ```
 
-> **Tip:** If using the [Shell wrapper](#1-shell-wrapper-recommended), the daemon management is handled automatically by `codexcf_start`.
+> **Tip:** If using the [installed launchers](#1-installed-launchers-recommended), daemon management is handled automatically by `bin/codexcf-launch`.
 
 ## API Endpoints
 
-| Method | Path                        | Description                       |
-| ------ | --------------------------- | --------------------------------- |
-| POST   | `/v1/responses`             | Create a response (Responses API) |
-| GET    | `/v1/responses/:id`         | Retrieve a response               |
-| POST   | `/v1/chat/completions`      | Chat completion (OpenAI compat)   |
-| GET    | `/v1/models`                | List available models             |
-| GET    | `/codex/model-catalog.json` | Model catalog for Codex CLI       |
-| GET    | `/health`                   | Health check                      |
+| Method | Path                        | Description                        |
+| ------ | --------------------------- | ---------------------------------- |
+| POST   | `/v1/responses`             | Create a response (Responses API)  |
+| GET    | `/v1/responses/:id`         | Retrieve a response                |
+| POST   | `/v1/chat/completions`      | Chat completion (OpenAI compat)    |
+| GET    | `/v1/models`                | List available models              |
+| GET    | `/codex/model-catalog.json` | Model catalog for Codex CLI        |
+| GET    | `/health`                   | Health check                       |
+| GET    | `/health/upstream`          | Cloudflare auth/model health check |
 
 ### Testing the API
 
@@ -240,6 +219,9 @@ BASE_URL="http://127.0.0.1:4319"
 
 # Health check
 curl -s $BASE_URL/health
+
+# Upstream Cloudflare auth/model check
+curl -s "$BASE_URL/health/upstream?model=@cf/moonshotai/kimi-k2.7-code"
 
 # List models
 curl -s $BASE_URL/v1/models | jq '.data[].id'
@@ -270,6 +252,7 @@ The proxy forwards a stable `x-session-affinity` value derived from (in priority
 | `EADDRINUSE`        | Port 4319 in use. `lsof -i:4319` to check                 |
 | `401 Unauthorized`  | Verify `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` |
 | `403 Forbidden`     | Token needs `Workers AI:Read` permission                  |
+| `429` from catalog or models | Use the launchers or retry; static fallback catalog covers `kodex` and `zodex` |
 | Empty model catalog | Enable Workers AI in Cloudflare Dashboard                 |
 | Connection refused  | Start proxy: `npm start`                                  |
 
@@ -293,6 +276,9 @@ ss -tlnp | grep 4319
 
 # Quick health check
 curl -s http://127.0.0.1:4319/health && echo "OK" || echo "Not responding"
+
+# Check Cloudflare auth/model lookup
+curl -s "http://127.0.0.1:4319/health/upstream?model=@cf/moonshotai/kimi-k2.7-code"
 ```
 
 ## Development
@@ -307,6 +293,7 @@ npm run dev:bun  # Dev mode (Bun)
 ## Limitations
 
 - Only exposes Workers AI text generation models.
+- Static fallback catalog includes the launcher models and `@cf/openai/gpt-oss-120b`; other models still depend on Cloudflare model metadata discovery.
 - `web_search` tools are only translated when `external_web_access=true`.
 - `Responses API` streaming is translated from Workers AI chat-completions SSE in real time.
 - Kimi thinking turns keep reasoning in proxy-side history for the next turn and stream live reasoning deltas to Codex when available. K2.5 uses `enable_thinking`/`reasoning_content`; K2.6 and K2.7 use `thinking`/`reasoning`, with fallback handling for Cloudflare responses that still emit `reasoning_content`.
