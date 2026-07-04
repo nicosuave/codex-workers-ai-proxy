@@ -28,12 +28,6 @@ cp .env.example .env
 # Edit .env with your Cloudflare credentials:
 #   CLOUDFLARE_ACCOUNT_ID=<your-account-id>
 #   CLOUDFLARE_API_TOKEN=<your-api-token>
-npm start
-```
-
-Then, in another terminal:
-
-```bash
 ln -sf "$PWD/bin/codexcf-launch" ~/.bun/bin/kodex
 ln -sf "$PWD/bin/codexcf-launch" ~/.bun/bin/zodex
 
@@ -78,7 +72,7 @@ VALIDATE_MODELS=false
 
 `VALIDATE_MODELS=false` is the default. Cloudflare still validates the model on the actual completion request, but the proxy skips a separate metadata lookup before every request so metadata rate limits do not block normal Codex runs.
 
-Start the server:
+The installed launchers start the proxy automatically. To run the proxy manually instead:
 
 ```bash
 npm start          # Node.js
@@ -107,7 +101,7 @@ zodex "Review this diff"
 
 `kodex` uses `@cf/moonshotai/kimi-k2.7-code`. `zodex` uses `@cf/zai-org/glm-5.2`.
 
-The launcher starts the proxy on demand, refreshes the Codex model catalog, and passes the required Codex provider overrides. It also checks `/health/upstream` so stale local daemons with bad Cloudflare auth are restarted instead of silently reused. If the Cloudflare model metadata endpoint returns `429`, the launcher continues with the cached/static catalog because the actual completion endpoint can still work.
+The launcher reads credentials from the shell environment, `CODEXCF_*` environment variables, or `.env` in the proxy checkout. It starts the proxy on demand, refreshes the Codex model catalog, and passes the required Codex provider overrides. It also checks `/health/upstream` so stale local daemons with bad Cloudflare auth are restarted instead of silently reused. If the Cloudflare model metadata endpoint returns `429`, the launcher continues with the cached/static catalog because the actual completion endpoint can still work.
 
 Useful overrides:
 
@@ -168,6 +162,7 @@ Cloudflare Workers AI text generation models ranked by coding-agent fit:
 | `kimi-k2.5`          |                       ~85%                        |                              47                               |  256k   | Claude Sonnet 4.5 | GPT-5.2        |        **20%**         |
 | `gemma-4-26b-a4b-it` |                       ~77%                        |                              ~33                              |  256k   | Claude Sonnet 4   | GPT-5 mini     |        **2.5%**        |
 | `gpt-oss-120b`       |                       ~70%                        |                              ~37                              |  131k   | Claude Sonnet 3.7 | o4-mini        |        **7.5%**        |
+| `glm-5.2`            |                       coding-capable              |                               -                               |  262k   | Claude Sonnet 4.x | GPT-5-class    |        **low**         |
 | `glm-4.7-flash`      |                       ~65%                        |                              30                               |  200k   | Claude 3.5 Sonnet | GPT-4.1        |        **2.5%**        |
 
 ## Running as a Daemon
